@@ -11,6 +11,8 @@ from google import genai
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from werkzeug.security import generate_password_hash
+
 
 # 初期設定
 load_dotenv()
@@ -139,21 +141,6 @@ def utc_to_jst(utc_dt):
     return utc_dt.astimezone(jst_tz)
 
 
-# datetime を受け取り JST の ISO 文字列にするヘルパー
-def to_jst_str(dt):
-    if dt is None:
-        return None
-    # タイムゾーン情報が無い場合は UTC と見なす
-    if dt.tzinfo is None:
-        from datetime import timezone
-        dt = dt.replace(tzinfo=timezone.utc)
-    try:
-        jst_dt = utc_to_jst(dt)
-        return jst_dt.strftime("%Y-%m-%d %H:%M:%S")
-    except Exception:
-        return str(dt)
-
-
 ############################################################################
 ### パス
 ############################################################################
@@ -176,14 +163,24 @@ def debug_api():
         return f"テンプレート読み込みエラー: {e}", 500
 
 
-# デバッグ用 献花呼び出しページ
+# デバッグ用 献花呼び出しページ        
 @app.route('/debug/flower-offerings')
 def debug_flower_api():
     try:
         return render_template('debug_flower.html')
     except Exception as e:
         print(e)
-        return f"テンプレート読み込みエラー: {e}", 500    
+        return f"テンプレート読み込みエラー: {e}", 500  
+    
+    
+# デバッグ用 アカウント登録ページ
+@app.route('/debug/accounts')
+def debug_accounts_api():
+    try:
+        return render_template('debug_accounts.html')
+    except Exception as e:
+        print(e)
+        return f"テンプレート読み込みエラー: {e}", 500      
     
 
 # ルーム一覧取得
@@ -207,7 +204,7 @@ def rooms():
             room_list.append({
                 "ai_chat_room_id": row.ai_chat_room_id,
                 "room_name": row.room_name,
-                "created_at": to_jst_str(row.created_at)
+                "created_at": str(row.created_at)
             })
 
         return jsonify(room_list)
@@ -246,7 +243,7 @@ def messages(room_id):
                 "ai_chat_message_id": row.ai_chat_message_id,
                 "sender": row.sender,
                 "content": row.content,
-                "created_at": to_jst_str(row.created_at)
+                "created_at": str(row.created_at)
             })
 
         return jsonify(message_list)
@@ -462,7 +459,7 @@ def get_posts():
                 "song_id": row.song_id,
                 "title": row.title,
                 "content": row.content,
-                "created_at": to_jst_str(row.created_at),
+                "created_at": str(row.created_at),
                 "name": row.name,
                 "age": row.age,
                 "location": row.location,
@@ -660,7 +657,7 @@ def get_replies(post_id):
                 "age": row.age,
                 "location": row.location,
                 "image_path": row.image_path,
-                "created_at": to_jst_str(row.created_at),
+                "created_at": str(row.created_at),
                 "like_count": row.like_count
             })
 
@@ -820,7 +817,7 @@ def get_flower_offerings():
             offering_list.append({
                 "flower_offering_id": row.flower_offering_id,
                 "content": row.content,
-                "offered_at": to_jst_str(row.offered_at),
+                "offered_at": str(row.offered_at),
                 "name": row.name,
                 "age": row.age,
                 "location": row.location,
@@ -897,6 +894,65 @@ def create_flower_offering():
         print(e)
         return jsonify({
             "error": "献花登録エラー"
+        }), 500
+
+
+# アカウント新規登録
+@app.route("/api/accounts", methods=["POST"])
+def create_account():
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({"error": "JSONデータが空です"}), 400
+            
+        name = data.get("name")
+        email = data.get("email")
+        password = data.get("password")
+
+        if not name or not email or not password:
+            return jsonify({"error": "名前、メールアドレス、パスワードは必須項目です"}), 400
+
+        name_val = name.strip()
+        email_val = email.strip()
+        password_val = generate_password_hash(password)
+
+        # 住所は一律でNULLに設定
+        address_val = None
+
+        account_id = execute_insert(
+            """
+            INSERT INTO accounts (
+                name,
+                email,
+                password,
+                address
+            )
+            VALUES (
+                :name,
+                :email,
+                :password,
+                :address
+            )
+            RETURNING account_id
+            """,
+            {
+                "name": name_val,
+                "email": email_val,
+                "password": password_val,
+                "address": address_val
+            }
+        )
+
+        return jsonify({
+            "success": True,
+            "message": "登録できました",
+            "account_id": account_id
+        }), 201
+
+    except Exception as e:
+        print(e)
+        return jsonify({
+            "error": "アカウント登録エラー"
         }), 500
 
 
