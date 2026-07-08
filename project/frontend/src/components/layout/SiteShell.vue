@@ -1,117 +1,377 @@
 <script setup>
+
 /**
+
  * 部品名: サイト全体シェル
- * 役割: ヘッダー／ナビ／ページ切替／モーダル／オープニングを束ねる
+
+ * 役割: ヘッダー／ナビ／ページ切替／モーダルを束ねる
+
  */
+
 import { ref } from 'vue'
-import AppHeaderBar from './AppHeaderBar.vue'
-import AppMainNav from './AppMainNav.vue'
+
+import AppHeader from './AppHeader.vue'
+
 import AppDrawerNav from './AppDrawerNav.vue'
+
 import PremiumMemberBar from './PremiumMemberBar.vue'
+
+import LoginCtaBanner from '../pages/login/LoginCtaBanner.vue'
+
 import AppFooterBar from './AppFooterBar.vue'
-import OpeningFilm from '../opening/OpeningFilm.vue'
-import FanclubModal from '../modals/FanclubModal.vue'
+
 import GoodsModal from '../modals/GoodsModal.vue'
+
 import AiModal from '../modals/AiModal.vue'
+
+import AuthNoticeModal from '../modals/AuthNoticeModal.vue'
+
 import PageTop from '../pages/PageTop.vue'
+
 import PageDisco from '../pages/PageDisco.vue'
+
 import PageProfile from '../pages/PageProfile.vue'
+
 import PagePlaces from '../pages/PagePlaces.vue'
+
 import PageMemories from '../pages/PageMemories.vue'
+
 import PageMessage from '../pages/PageMessage.vue'
+
+import PageLogin from '../pages/PageLogin.vue'
+
+import PageRegister from '../pages/PageRegister.vue'
+
+import PageFanclub from '../pages/PageFanclub.vue'
+
+import PageFanclubSite from '../pages/PageFanclubSite.vue'
+
 import { useBodyScrollLock } from '../../composables/useBodyScrollLock.js'
 
+
+
 const navItems = [
-  { id: 'top', kanji: '序', label: 'トップ' },
-  { id: 'disco', kanji: '曲', label: 'ディスコグラフィ' },
-  { id: 'profile', kanji: '歴', label: '歩み' },
-  { id: 'map', kanji: '縁', label: 'ゆかりの地' },
-  { id: 'memories', kanji: '憶', label: '思い出' },
-  { id: 'message', kanji: '花', label: '献花' },
+
+  { id: 'top', label: 'ホーム' },
+
+  { id: 'news', label: 'ニュース' },
+
+  { id: 'profile', label: '美空ひばりについて' },
+
+  { id: 'disco', label: 'ディスコグラフィー' },
+
+  { id: 'map', label: 'ゆかりの地' },
+
+  { id: 'memories', label: '思い出' },
+
+  { id: 'message', label: '献花' },
+
+  { id: 'fanclub', label: 'ファンクラブ' },
+
 ]
 
-const page = ref('top')
-const drawerOpen = ref(false)
-const modal = ref(null)
-const filmKey = ref(0)
 
-const filmDone = ref(false)
-try {
-  filmDone.value = sessionStorage.getItem('hbr-film') === '1'
-} catch {
-  filmDone.value = false
-}
+
+/** URL オープン時は常にホームから開始 */
+
+const page = ref('top')
+
+const drawerOpen = ref(false)
+
+const modal = ref(null)
+
+const authMode = ref(null)
+
+
 
 useBodyScrollLock(drawerOpen)
 
+
+
 function goTo(id) {
+
   page.value = id
+
   drawerOpen.value = false
+
   window.scrollTo({ top: 0, behavior: 'smooth' })
+
 }
 
-function finishFilm() {
-  filmDone.value = true
-  try {
-    sessionStorage.setItem('hbr-film', '1')
-  } catch {
-    /* ignore */
+
+
+function handleNav(id) {
+
+  if (id === 'news') {
+
+    openAuth('news')
+
+    return
+
   }
+
+  if (id === 'fanclub') {
+
+    goTo('fanclub')
+
+    return
+
+  }
+
+  goTo(id)
+
 }
 
-function replayFilm() {
-  try {
-    sessionStorage.removeItem('hbr-film')
-  } catch {
-    /* ignore */
+
+
+/** モーダルを開く（fanclub はページ遷移に振り替え） */
+
+function openModal(kind) {
+
+  if (kind === 'fanclub') {
+
+    goTo('fanclub')
+
+    return
+
   }
-  filmDone.value = false
-  filmKey.value += 1
+
+  modal.value = kind
+
+  drawerOpen.value = false
+
+}
+
+
+
+function openAuth(mode) {
+
+  if (mode === 'login') {
+
+    goTo('login')
+
+    return
+
+  }
+
+  if (mode === 'register') {
+
+    goTo('register')
+
+    return
+
+  }
+
+  authMode.value = mode
+
+  drawerOpen.value = false
+
+}
+
+
+
+function closeAuth() {
+
+  authMode.value = null
+
+}
+
+
+
+/** 新規会員登録の完了後: ファンクラブ会員サイトへ誘導 */
+
+function handleRegisterComplete() {
+
+  goTo('fanclub-site')
+
 }
 
 </script>
 
+
+
 <template>
-  <div
-    style="min-height: 100vh; background: var(--sumi); color: var(--paper-100); font-family: var(--ff-serif); font-size: var(--size-base); position: relative"
-  >
-    <OpeningFilm v-if="!filmDone" :key="filmKey" @done="finishFilm" />
 
-    <header role="banner" style="background: #0d0806; border-bottom: 1px solid rgba(201,169,97,0.3); position: sticky; top: 0; z-index: 50">
-      <AppHeaderBar
-        @logo="goTo('top')"
-        @replay-film="replayFilm"
-        @open-modal="(k) => (modal = k)"
-        @open-drawer="drawerOpen = true"
-      />
-      <AppMainNav :items="navItems" :page="page" @navigate="goTo" />
-    </header>
+  <div class="site-shell site-bg">
 
-    <PremiumMemberBar @open-fanclub="modal = 'fanclub'" />
+    <AppHeader
 
-    <AppDrawerNav
-      :open="drawerOpen"
       :items="navItems"
+
       :page="page"
-      @close="drawerOpen = false"
-      @navigate="goTo"
-      @open-modal="(k) => { modal = k; drawerOpen = false }"
-      @replay-film="replayFilm"
+
+      @logo="goTo('top')"
+
+      @navigate="handleNav"
+
+      @open-drawer="drawerOpen = true"
+
+      @open-auth="openAuth"
+
+      @open-search="openAuth('search')"
+
     />
 
-    <main id="main-content" class="main-pad" style="padding: 48px 64px; min-height: 800px; max-width: 1400px; margin: 0 auto">
-      <PageTop v-if="page === 'top'" @navigate="goTo" />
-      <PageDisco v-else-if="page === 'disco'" />
-      <PageProfile v-else-if="page === 'profile'" />
-      <PagePlaces v-else-if="page === 'map'" />
+
+
+    <AppDrawerNav
+
+      :open="drawerOpen"
+
+      :items="navItems"
+
+      :page="page"
+
+      @close="drawerOpen = false"
+
+      @navigate="handleNav"
+
+      @open-modal="openModal"
+
+      @open-auth="openAuth"
+
+    />
+
+
+
+    <main
+
+      id="main-content"
+
+      :class="['main-pad', { 'main-pad--flush': page === 'login' || page === 'register' }]"
+
+      :style="page === 'login' || page === 'register'
+
+        ? { minHeight: 'auto', color: 'var(--site-text)' }
+
+        : { minHeight: '800px', maxWidth: '1400px', margin: '0 auto', color: 'var(--site-text)' }"
+
+    >
+
+      <PageTop
+
+        v-if="page === 'top'"
+
+        @navigate="goTo"
+
+        @open-auth="openAuth"
+
+        @open-modal="openModal"
+
+      />
+
+      <PageDisco
+
+        v-else-if="page === 'disco'"
+
+        @navigate="goTo"
+
+        @open-auth="openAuth"
+
+        @open-modal="openModal"
+
+      />
+
+      <PageProfile
+
+        v-else-if="page === 'profile'"
+
+        @open-auth="openAuth"
+
+        @open-modal="openModal"
+
+        @navigate="goTo"
+
+      />
+
+      <PagePlaces
+
+        v-else-if="page === 'map'"
+
+        @navigate="goTo"
+
+        @open-auth="openAuth"
+
+        @open-modal="openModal"
+
+      />
+
       <PageMemories v-else-if="page === 'memories'" />
+
       <PageMessage v-else-if="page === 'message'" />
+
+      <PageLogin
+
+        v-else-if="page === 'login'"
+
+        @open-auth="openAuth"
+
+      />
+
+      <PageRegister
+
+        v-else-if="page === 'register'"
+
+        @navigate="goTo"
+
+        @open-auth="openAuth"
+
+        @complete="handleRegisterComplete"
+
+      />
+
+      <PageFanclub
+
+        v-else-if="page === 'fanclub'"
+
+        @navigate="goTo"
+
+      />
+
+      <PageFanclubSite
+
+        v-else-if="page === 'fanclub-site'"
+
+        @navigate="goTo"
+
+      />
+
     </main>
+
+
+
+    <LoginCtaBanner />
+
+    <PremiumMemberBar v-if="page !== 'login' && page !== 'register'" @open-fanclub="goTo('fanclub')" />
 
     <AppFooterBar />
 
-    <FanclubModal v-if="modal === 'fanclub'" @close="modal = null" />
+
+
     <GoodsModal v-if="modal === 'goods'" @close="modal = null" />
+
     <AiModal v-if="modal === 'ai'" @close="modal = null" />
+
+    <AuthNoticeModal v-if="authMode" :mode="authMode" @close="closeAuth" />
+
   </div>
+
 </template>
+
+
+
+<style scoped>
+
+.site-shell {
+
+  min-height: 100vh;
+
+  font-family: var(--ff-serif);
+
+  font-size: var(--size-base);
+
+  position: relative;
+
+}
+
+</style>
