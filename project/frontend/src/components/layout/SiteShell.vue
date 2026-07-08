@@ -81,6 +81,7 @@ const drawerOpen = ref(false)
 const modal = ref(null)
 
 const authMode = ref(null)
+const currentUser = ref(null)
 
 
 
@@ -183,6 +184,16 @@ function closeAuth() {
 function handleRegisterComplete() {
 
   goTo('fanclub-site')
+
+}
+
+
+
+function handleLoginSuccess(user) {
+
+  currentUser.value = user
+
+  goTo('top')
 
 }
 
@@ -305,6 +316,8 @@ function handleRegisterComplete() {
         v-else-if="page === 'login'"
 
         @open-auth="openAuth"
+
+        @success="handleLoginSuccess"
 
       />
 

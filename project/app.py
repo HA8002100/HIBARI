@@ -423,7 +423,7 @@ def login():
         if not result:
             return jsonify({"error": "認証に失敗しました"}), 401
         
-        user = dict(result[0])
+        user = dict(result[0]._mapping)
         
         # パスワード確認
         if not check_password_hash(user['password'], password):

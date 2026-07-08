@@ -13,6 +13,7 @@ import RegisterStepPayment from './RegisterStepPayment.vue'
 import RegisterStepAccount from './RegisterStepAccount.vue'
 import RegisterComplete from './RegisterComplete.vue'
 import RegisterTermsModal from './RegisterTermsModal.vue'
+import { registerAccount } from '../../../lib/authApi.js'
 
 const emit = defineEmits(['navigate', 'open-auth', 'complete'])
 
@@ -20,6 +21,7 @@ const stepLabels = ['基本情報', 'お支払い', 'アカウント']
 const step = ref(0)
 const submitted = ref(false)
 const showTerms = ref(false)
+const submitting = ref(false)
 
 const form = reactive({
   name: '',
@@ -217,10 +219,23 @@ function goBack() {
   }
 }
 
-function submit() {
-  // Phase 1: API 未接続。ここで登録 API 呼び出しを行う想定。
-  submitted.value = true
-  scrollTop()
+async function submit() {
+  submitting.value = true
+  clearErrors(['email'])
+  try {
+    await registerAccount({
+      name: form.name.trim(),
+      email: form.email.trim(),
+      password: form.password,
+    })
+    submitted.value = true
+    scrollTop()
+  } catch (err) {
+    errors.email = err.message || '登録に失敗しました。'
+    scrollTop()
+  } finally {
+    submitting.value = false
+  }
 }
 
 function scrollTop() {
@@ -269,14 +284,14 @@ function onAgreeTerms() {
             <span aria-hidden="true">‹</span>
             戻る
           </button>
-          <button type="submit" class="reg-card__next">
+          <button type="submit" class="reg-card__next" :disabled="submitting">
             <template v-if="step < stepLabels.length - 1">
               次へ進む
               <span aria-hidden="true">›</span>
             </template>
             <template v-else>
               <UiIco name="flower" :size="16" color="#fff" />
-              この内容で登録する
+              {{ submitting ? '登録中…' : 'この内容で登録する' }}
             </template>
           </button>
         </div>

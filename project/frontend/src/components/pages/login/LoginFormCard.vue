@@ -1,20 +1,42 @@
 <script setup>
 /**
  * 部品名: ログインフォームカード
- * 用途: 金枠・角飾り付きのログインフォーム UI（Phase 1: API 未接続）
+ * 用途: 金枠・角飾り付きのログインフォーム UI
  */
 import { ref } from 'vue'
 import UiIco from '../../ui/UiIco.vue'
+import { login } from '../../../lib/authApi.js'
 
-const emit = defineEmits(['open-auth'])
+const emit = defineEmits(['open-auth', 'success'])
 
 const email = ref('')
 const password = ref('')
 const remember = ref(false)
 const showPassword = ref(false)
+const loading = ref(false)
+const errorMessage = ref('')
 
-function onSubmit(e) {
+async function onSubmit(e) {
   e.preventDefault()
+  errorMessage.value = ''
+
+  const emailVal = email.value.trim()
+  const passwordVal = password.value
+
+  if (!emailVal || !passwordVal) {
+    errorMessage.value = 'メールアドレスとパスワードを入力してください。'
+    return
+  }
+
+  loading.value = true
+  try {
+    const result = await login({ email: emailVal, password: passwordVal })
+    emit('success', result.user)
+  } catch (err) {
+    errorMessage.value = err.message || 'ログインに失敗しました。'
+  } finally {
+    loading.value = false
+  }
 }
 
 function onForgotPassword() {
@@ -74,9 +96,11 @@ function onForgotPassword() {
         </button>
       </div>
 
-      <button type="submit" class="login-card__submit">
+      <p v-if="errorMessage" class="login-card__error" role="alert">{{ errorMessage }}</p>
+
+      <button type="submit" class="login-card__submit" :disabled="loading">
         <UiIco name="flower" :size="16" color="#fff" />
-        ログイン
+        {{ loading ? 'ログイン中…' : 'ログイン' }}
       </button>
     </form>
 
@@ -271,8 +295,23 @@ function onForgotPassword() {
   box-shadow: 0 4px 16px rgba(93, 58, 107, 0.25);
   transition: background 0.2s;
 }
-.login-card__submit:hover {
+.login-card__submit:hover:not(:disabled) {
   background: var(--murasaki-800);
+}
+.login-card__submit:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.login-card__error {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: var(--ff-sans-jp);
+  font-size: 12px;
+  line-height: 1.6;
+  color: #8b1a1a;
+  background: #fdecec;
+  border: 1px solid #f5c2c2;
+  border-radius: var(--site-radius-sm);
 }
 .login-card__register {
   margin-top: 28px;
