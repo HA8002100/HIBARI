@@ -10,6 +10,30 @@ import UiButton from '../ui/UiButton.vue'
 
 const emit = defineEmits(['close'])
 
+const HIBARI_AVATAR = '/hibari-avatar.png'
+
+const DEMO_REPLIES = [
+  'いつもひばりを想ってくださり、ありがとうございます。心温まるお言葉、大切に受け止めました。',
+  '歌は人の心をつなぐもの。あなたの言葉も、きっと誰かの心に届きますよ。',
+  'どんなときも、前を向いて歩いてほしい。それが歌を歌ってきた私の一番の願いです。',
+  '故郷の空、港の夕暮れ、雪の津軽……歌に込めた想いは、今も変わらず胸の中にあります。',
+]
+
+const KEYWORD_REPLIES = [
+  { match: /歌|曲|演歌|津軽/, reply: '「津軽海峡冬景色」や「川の流れのように」……一曲一曲に、皆さんへの感謝の気持ちが込められています。どんな歌がお好きですか？' },
+  { match: /こんにちは|おはよう|こんばんは|はじめまして/, reply: 'こんにちは。お話しくださって、うれしいです。今日はどんなことをお聞きになりたいですか？' },
+  { match: /ありがとう|感謝/, reply: 'こちらこそ、ありがとうございます。皆さんの温かい心に支えられて、歌を歌い続けることができました。' },
+  { match: /さびしい|寂しい|つらい|悲しい/, reply: '辛いときこそ、歌がそばにいてくれることがあります。あなたの気持ち、わかりますよ。' },
+]
+
+function getDemoReply(userMsg) {
+  for (const { match, reply } of KEYWORD_REPLIES) {
+    if (match.test(userMsg)) return `（デモ）${reply}`
+  }
+  const fallback = DEMO_REPLIES[Math.floor(Math.random() * DEMO_REPLIES.length)]
+  return `（デモ）${fallback}`
+}
+
 const aiTab = ref('chat')
 const messages = ref([
   { role: 'ai', text: 'こんにちは。私は美空ひばりの言葉・楽曲・生涯をもとにした応答AIです。どうぞ、お話しかけてください。' },
@@ -29,7 +53,7 @@ function send() {
   window.setTimeout(() => {
     messages.value.push({
       role: 'ai',
-      text: '（デモ）いつもひばりを想ってくださり、ありがとうございます。心温まるお言葉、大切に受け止めました。',
+      text: getDemoReply(userMsg),
     })
     loading.value = false
   }, 600)
@@ -71,12 +95,29 @@ function generateLyric() {
           class="ai-modal__row"
           :class="m.role === 'user' ? 'ai-modal__row--user' : 'ai-modal__row--ai'"
         >
+          <img
+            v-if="m.role === 'ai'"
+            :src="HIBARI_AVATAR"
+            alt="美空ひばり"
+            class="ai-modal__avatar"
+            width="36"
+            height="36"
+          />
           <div class="ai-modal__bubble" :class="m.role === 'user' ? 'ai-modal__bubble--user' : 'ai-modal__bubble--ai'">
             <div v-if="m.role === 'ai'" class="ai-modal__bubble-label">AI美空ひばり</div>
             {{ m.text }}
           </div>
         </div>
-        <div v-if="loading" class="ai-modal__loading">……</div>
+        <div v-if="loading" class="ai-modal__row ai-modal__row--ai">
+          <img
+            :src="HIBARI_AVATAR"
+            alt="美空ひばり"
+            class="ai-modal__avatar"
+            width="36"
+            height="36"
+          />
+          <div class="ai-modal__loading">……</div>
+        </div>
       </div>
       <div class="ai-modal__input-row">
         <input
@@ -139,6 +180,17 @@ function generateLyric() {
 }
 .ai-modal__row--ai {
   justify-content: flex-start;
+  align-items: flex-end;
+  gap: 8px;
+}
+.ai-modal__avatar {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--site-border);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 .ai-modal__bubble {
   padding: 10px 14px;
@@ -168,10 +220,13 @@ function generateLyric() {
   font-family: var(--ff-mincho);
 }
 .ai-modal__loading {
-  text-align: center;
+  padding: 10px 14px;
   color: var(--murasaki-600);
   font-family: var(--ff-mincho);
   font-size: 13px;
+  background: var(--site-surface-muted);
+  border: 1px solid var(--site-border);
+  border-radius: 12px 12px 12px 4px;
 }
 .ai-modal__input-row {
   display: flex;
