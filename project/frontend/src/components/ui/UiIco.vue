@@ -160,5 +160,11 @@ const common = computed(() => ({
       <path d="M7.5 16.5 5 19" />
       <circle cx="12" cy="12" r="2.2" />
     </template>
+    <template v-else-if="name === 'quiz'">
+      <rect x="4" y="3" width="16" height="18" rx="2" />
+      <line x1="8" y1="7" x2="16" y2="7" />
+      <path d="M12 10.5a2.2 2.2 0 0 0-1.8 3.6" />
+      <circle cx="12" cy="16.5" r="0.9" :fill="color" stroke="none" />
+    </template>
   </svg>
 </template>

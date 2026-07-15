@@ -14,6 +14,9 @@ import PageSnsFeed from '../pages/PageSnsFeed.vue'
 import PageSnsDiscover from '../pages/PageSnsDiscover.vue'
 import PageSnsProfile from '../pages/PageSnsProfile.vue'
 import PageSnsDm from '../pages/PageSnsDm.vue'
+
+import PageQuiz from '../pages/PageQuiz.vue'
+
 import HeaderAccountMenu from './HeaderAccountMenu.vue'
 import PlatformDrawerNav from './PlatformDrawerNav.vue'
 import AccountModal from '../modals/AccountModal.vue'
@@ -57,6 +60,7 @@ const navItems = [
   { id: 'open-chat', label: 'オープンチャット' },
   { id: 'artist-encyclopedia', label: 'アーティスト図鑑' },
   { id: 'artist-diagnosis', label: 'アーティスト診断' },
+  { id: 'quiz', label: 'クイズ' },
 ]
 
 const drawerPage = computed(() => (props.view === 'profile' ? 'sns' : props.view))
@@ -214,6 +218,19 @@ function onUserUpdated(account) {
             <UiIco name="spark" :size="14" />
             アーティスト診断
           </button>
+
+
+          <button
+            type="button"
+            class="platform-shell__nav-btn"
+            :class="{ 'platform-shell__nav-btn--active': view === 'quiz' }"
+            @click="setView('quiz')"
+          >
+            <UiIco name="quiz" :size="14" />
+            クイズ
+          </button>
+
+          
         </nav>
 
         <nav class="platform-shell__desktop-actions" aria-label="SNS quick menu">
@@ -299,6 +316,8 @@ function onUserUpdated(account) {
       @enter-site="(siteId) => emit('enter-site', siteId)"
       @open-encyclopedia="setView('artist-encyclopedia')"
     />
+
+    <PageQuiz v-else-if="view === 'quiz'" />
 
     <PagePlatformOpenChat
       v-else-if="view === 'open-chat'"
