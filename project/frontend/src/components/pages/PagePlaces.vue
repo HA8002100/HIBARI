@@ -17,6 +17,7 @@ import PlacesRelatedSongs from './places/PlacesRelatedSongs.vue'
 import PlacesAiCard from './places/PlacesAiCard.vue'
 import PlacesCtaSection from './places/PlacesCtaSection.vue'
 import { HIBARU_DATA } from '../../data/hibaruData.js'
+import { aosAttrs } from '../../lib/aos.js'
 
 const FAV_KEY = 'hbr-places-favorites'
 
@@ -107,9 +108,9 @@ function selectSpot(spot) {
 
 <template>
   <div class="page-places">
-    <PlacesHeroSection @open-ai="emit('open-modal', 'ai')" />
+    <PlacesHeroSection v-bind="aosAttrs()" @open-ai="emit('open-modal', 'ai')" />
 
-    <div class="page-places__map-layout">
+    <div class="page-places__map-layout" v-bind="aosAttrs(80)">
       <PlacesMapPanel
         :places="filteredPlaces"
         :selected="selected"
@@ -131,7 +132,7 @@ function selectSpot(spot) {
       @reset="resetFilters"
     />
 
-    <PlacesCategoryTabs v-model:category="categoryFilter" />
+    <PlacesCategoryTabs v-model:category="categoryFilter" v-bind="aosAttrs(120)" />
 
     <div id="places-spot-grid">
       <PlacesSpotGrid
@@ -142,15 +143,20 @@ function selectSpot(spot) {
       />
     </div>
 
-    <PlacesGalleryPanel @open-gallery="emit('open-auth', 'gallery')" />
+    <PlacesGalleryPanel
+      v-bind="aosAttrs(160)"
+      @open-gallery="emit('open-auth', 'gallery')"
+      @need-auth="(m) => emit('open-auth', m)"
+    />
 
-    <PlacesEpisodePanel />
+    <PlacesEpisodePanel v-bind="aosAttrs(200)" />
 
-    <PlacesRelatedSongs />
+    <PlacesRelatedSongs v-bind="aosAttrs(240)" />
 
-    <PlacesAiCard @open-ai="emit('open-modal', 'ai')" />
+    <PlacesAiCard v-bind="aosAttrs(280)" @open-ai="emit('open-modal', 'ai')" />
 
     <PlacesCtaSection
+      v-bind="aosAttrs(320)"
       @open-auth="(mode) => emit('open-auth', mode)"
       @navigate="(id) => emit('navigate', id)"
     />

@@ -25,8 +25,9 @@ const emit = defineEmits(['toggle-favorite', 'select'])
 
     <div v-else class="places-grid__list">
       <PlacesSpotCard
-        v-for="spot in spots"
+        v-for="(spot, i) in spots"
         :key="spot.id"
+        :index="i"
         :spot="spot"
         :is-favorite="favorites.has(spot.id)"
         @toggle-favorite="emit('toggle-favorite', $event)"

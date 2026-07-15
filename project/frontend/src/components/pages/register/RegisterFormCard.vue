@@ -1,29 +1,39 @@
 <script setup>
 /**
  * 部品名: 新規登録フォームカード（ステップ形式ウィザード）
- * 流れ: 1.基本情報(氏名/住所/性別) → 2.お支払い → 3.アカウント(メール/パスワード) → 完了
+ * 流れ: 0.プラン選択 → 1.基本情報 → 2.お支払い → 3.アカウント → 完了
  * 完了後: ファンクラブサイトへ誘導（complete イベント）
- * 備考: 登録 API 連携は今後拡張予定（現状は入力検証と画面遷移）
  */
-import { reactive, ref, computed } from 'vue'
+import { reactive, ref, computed, watch } from 'vue'
 import UiIco from '../../ui/UiIco.vue'
 import RegisterStepIndicator from './RegisterStepIndicator.vue'
+import RegisterStepPlan from './RegisterStepPlan.vue'
 import RegisterStepProfile from './RegisterStepProfile.vue'
 import RegisterStepPayment from './RegisterStepPayment.vue'
 import RegisterStepAccount from './RegisterStepAccount.vue'
 import RegisterComplete from './RegisterComplete.vue'
 import RegisterTermsModal from './RegisterTermsModal.vue'
 import { registerAccount } from '../../../lib/authApi.js'
+import { registerAccount } from '../../../api/auth.js'
+import { MEMBERSHIP, MEMBERSHIP_LABELS } from '../../../constants/membership.js'
+
+const props = defineProps({
+  initialPlan: { type: String, default: MEMBERSHIP.GENERAL },
+  platform: { type: Boolean, default: false },
+})
 
 const emit = defineEmits(['navigate', 'open-auth', 'complete'])
 
-const stepLabels = ['基本情報', 'お支払い', 'アカウント']
+const stepLabels = ['プラン選択', '基本情報', 'お支払い', 'アカウント']
 const step = ref(0)
 const submitted = ref(false)
 const showTerms = ref(false)
 const submitting = ref(false)
+const submitError = ref('')
+const registeredUser = ref(null)
 
 const form = reactive({
+  membershipPlan: props.initialPlan || MEMBERSHIP.GENERAL,
   name: '',
   address: '',
   gender: '',
@@ -48,6 +58,7 @@ const form = reactive({
 })
 
 const errors = reactive({
+  membershipPlan: '',
   name: '',
   address: '',
   gender: '',
@@ -70,6 +81,24 @@ const errors = reactive({
 })
 
 const isDone = computed(() => submitted.value)
+
+watch(
+  () => props.initialPlan,
+  (plan) => {
+    if (plan && !submitted.value) {
+      form.membershipPlan = plan
+    }
+  },
+)
+
+function validatePlan() {
+  clearErrors(['membershipPlan'])
+  if (!form.membershipPlan) {
+    errors.membershipPlan = '会員プランを選択してください。'
+    return false
+  }
+  return true
+}
 
 function clearErrors(keys) {
   keys.forEach((k) => (errors[k] = ''))
@@ -200,7 +229,7 @@ function validateAccount() {
   return ok
 }
 
-const validators = [validateProfile, validatePayment, validateAccount]
+const validators = [validatePlan, validateProfile, validatePayment, validateAccount]
 
 function goNext() {
   if (!validators[step.value]()) return
@@ -233,6 +262,25 @@ async function submit() {
   } catch (err) {
     errors.email = err.message || '登録に失敗しました。'
     scrollTop()
+  submitError.value = ''
+  submitting.value = true
+  try {
+    const result = await registerAccount({
+      name: form.name.trim(),
+      email: form.email.trim(),
+      password: form.password,
+      address: form.address.trim(),
+      is_premium: form.membershipPlan === MEMBERSHIP.PREMIUM,
+    })
+    submitted.value = true
+    registeredUser.value = result.user
+    scrollTop()
+  } catch (err) {
+    if (err.message?.includes('Failed to fetch') || err.message?.includes('NetworkError')) {
+      submitError.value = 'サーバーに接続できません。バックエンド（Flask）が起動しているか確認してください。'
+    } else {
+      submitError.value = err.message || '会員登録に失敗しました。'
+    }
   } finally {
     submitting.value = false
   }
@@ -255,7 +303,7 @@ function onAgreeTerms() {
 </script>
 
 <template>
-  <div class="reg-card">
+  <div class="reg-card" :class="{ 'reg-card--platform': platform }">
     <span class="reg-card__corner reg-card__corner--tl" aria-hidden="true" />
     <span class="reg-card__corner reg-card__corner--tr" aria-hidden="true" />
     <span class="reg-card__corner reg-card__corner--bl" aria-hidden="true" />
@@ -265,20 +313,24 @@ function onAgreeTerms() {
       <RegisterStepIndicator :steps="stepLabels" :current="step" />
 
       <form class="reg-card__form" novalidate @submit="onSubmit">
-        <RegisterStepProfile v-if="step === 0" :form="form" :errors="errors" />
-        <RegisterStepPayment v-else-if="step === 1" :form="form" :errors="errors" />
+        <RegisterStepPlan v-if="step === 0" :form="form" :errors="errors" />
+        <RegisterStepProfile v-else-if="step === 1" :form="form" :errors="errors" />
+        <RegisterStepPayment v-else-if="step === 2" :form="form" :errors="errors" />
         <RegisterStepAccount
-          v-else-if="step === 2"
+          v-else-if="step === 3"
           :form="form"
           :errors="errors"
           @request-terms="showTerms = true"
         />
+
+        <p v-if="submitError" class="reg-card__error" role="alert">{{ submitError }}</p>
 
         <div class="reg-card__actions">
           <button
             v-if="step > 0"
             type="button"
             class="reg-card__back"
+            :disabled="submitting"
             @click="goBack"
           >
             <span aria-hidden="true">‹</span>
@@ -300,14 +352,18 @@ function onAgreeTerms() {
       <div class="reg-card__login">
         <hr class="reg-card__divider" />
         <h2 class="reg-card__login-title">既に会員登録がお済みの方</h2>
-        <button type="button" class="reg-card__login-btn" @click="emit('navigate', 'login')">
+        <button type="button" class="reg-card__login-btn" @click="emit('open-auth', 'login')">
           ログインはこちら
           <span aria-hidden="true">›</span>
         </button>
       </div>
     </template>
 
-    <RegisterComplete v-else :form="form" @go-fanclub="emit('complete')" />
+    <RegisterComplete
+      v-else
+      :form="form"
+      @go-fanclub="emit('complete', registeredUser)"
+    />
 
     <RegisterTermsModal v-if="showTerms" @agree="onAgreeTerms" @close="showTerms = false" />
   </div>
@@ -317,7 +373,7 @@ function onAgreeTerms() {
 .reg-card {
   position: relative;
   width: 100%;
-  max-width: 520px;
+  max-width: 640px;
   margin: 0 auto;
   padding: 40px 48px 36px;
   background: rgba(255, 254, 251, 0.92);
@@ -405,6 +461,22 @@ function onAgreeTerms() {
 .reg-card__next:hover {
   background: var(--murasaki-800);
 }
+.reg-card__next:disabled,
+.reg-card__back:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.reg-card__error {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: var(--ff-sans-jp);
+  font-size: 12px;
+  line-height: 1.6;
+  color: #9b2c2c;
+  background: #fff5f5;
+  border: 1px solid #f0c4c4;
+  border-radius: var(--site-radius-sm);
+}
 .reg-card__login {
   margin-top: 28px;
   text-align: center;
@@ -444,6 +516,118 @@ function onAgreeTerms() {
 .reg-card__login-btn:hover {
   border-color: var(--murasaki-400);
   background: var(--murasaki-100);
+}
+
+.reg-card--platform {
+  background: rgba(32, 26, 32, 0.82);
+  border: 1px solid rgba(201, 169, 97, 0.45);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(12px);
+  border-radius: var(--site-radius-lg);
+}
+
+.reg-card--platform .reg-card__corner {
+  border-color: var(--kin-400);
+}
+
+.reg-card--platform .reg-card__login-title {
+  color: rgba(248, 244, 239, 0.88);
+}
+
+.reg-card--platform .reg-card__login-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #f8f4ef;
+}
+
+.reg-card--platform .reg-card__divider {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.reg-card--platform .reg-card__back {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #f8f4ef;
+}
+
+.reg-card--platform .reg-card__error {
+  background: rgba(155, 44, 44, 0.2);
+  border-color: rgba(240, 196, 190, 0.35);
+  color: #ffb4a8;
+}
+
+.reg-card--platform :deep(.reg-step__label),
+.reg-card--platform :deep(.reg-step__item),
+.reg-card--platform :deep(.register-label),
+.reg-card--platform :deep(.register-option__label),
+.reg-card--platform :deep(.register-plan__name),
+.reg-card--platform :deep(.register-plan__price),
+.reg-card--platform :deep(h3),
+.reg-card--platform :deep(h4),
+.reg-card--platform :deep(p),
+.reg-card--platform :deep(label),
+.reg-card--platform :deep(.reg-done__title) {
+  color: rgba(248, 244, 239, 0.88);
+}
+
+.reg-card--platform :deep(.reg-field__label),
+.reg-card--platform :deep(.reg-opt__label),
+.reg-card--platform :deep(.reg-field__hint),
+.reg-card--platform :deep(.pay-bank__search-label),
+.reg-card--platform :deep(.pay-bank__selected),
+.reg-card--platform :deep(.pay-bank__note) {
+  color: var(--site-text) !important;
+}
+
+.reg-card--platform :deep(.reg-field__label),
+.reg-card--platform :deep(.reg-opt__label) {
+  color: var(--murasaki-700) !important;
+}
+
+.reg-card--platform :deep(.reg-field__required),
+.reg-card--platform :deep(.reg-opt__required) {
+  background: var(--murasaki-700) !important;
+  color: #fff !important;
+}
+
+.reg-card--platform :deep(.register-desc),
+.reg-card--platform :deep(.register-plan__desc),
+.reg-card--platform :deep(.reg-done__lead),
+.reg-card--platform :deep(.reg-done__dt) {
+  color: rgba(248, 244, 239, 0.58);
+}
+
+.reg-card--platform :deep(input:not([type='checkbox'])),
+.reg-card--platform :deep(select),
+.reg-card--platform :deep(textarea) {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: var(--site-text);
+  -webkit-text-fill-color: var(--site-text);
+}
+
+.reg-card--platform :deep(input::placeholder),
+.reg-card--platform :deep(textarea::placeholder) {
+  color: var(--site-text-light);
+  -webkit-text-fill-color: var(--site-text-light);
+}
+
+.reg-card--platform :deep(input:focus),
+.reg-card--platform :deep(select:focus),
+.reg-card--platform :deep(textarea:focus) {
+  background: #fff;
+  color: var(--site-text);
+  -webkit-text-fill-color: var(--site-text);
+}
+
+.reg-card--platform :deep(.register-plan) {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.reg-card--platform :deep(.register-plan--active) {
+  border-color: var(--kin-400);
+  background: rgba(122, 80, 136, 0.25);
 }
 
 @media (max-width: 767px) {

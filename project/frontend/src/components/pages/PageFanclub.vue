@@ -2,63 +2,43 @@
 /**
  * ページ: ファンクラブ特典紹介
  * 構成: 見出し / 特典ハイライト / プラン・料金 / 加入CTA
- * 導線: 「ファンクラブ加入」→ 新規会員登録（navigate: register）
  */
+import { ref } from 'vue'
 import PageHead from '../ui/PageHead.vue'
 import SectionTitle from '../ui/SectionTitle.vue'
 import FanclubBenefits from './fanclub/FanclubBenefits.vue'
 import FanclubPlanCard from './fanclub/FanclubPlanCard.vue'
 import FanclubJoinCta from './fanclub/FanclubJoinCta.vue'
+import { MEMBERSHIP_PLANS } from '../../constants/membership.js'
+import { useScrollReveal } from '../../composables/useScrollReveal.js'
 
-const emit = defineEmits(['navigate'])
+const emit = defineEmits(['navigate', 'register', 'use-feature'])
 
-const plans = [
-  {
-    id: 'standard',
-    name: '一般会員',
-    price: '¥500',
-    unit: '/ 月',
-    features: ['月刊ニュースレター', 'チケット先行予約', '掲示板投稿', '月10回 AIひばり対話'],
-    locked: ['限定コンテンツ', 'AI新曲制作支援', '優先申込'],
-  },
-  {
-    id: 'premium',
-    name: 'プレミアム会員',
-    price: '¥1,500',
-    unit: '/ 月',
-    features: [
-      '一般会員特典すべて',
-      'プレミアム限定映像',
-      '限定コンテンツ',
-      'AI新曲制作支援',
-      'AIひばり対話 無制限',
-      '優先申込 + 会員割引',
-    ],
-    locked: [],
-    recommended: true,
-  },
-]
+const pageRoot = ref(null)
+useScrollReveal(pageRoot)
 
-function goRegister() {
-  emit('navigate', 'register')
+const plans = MEMBERSHIP_PLANS
+
+function goRegister(plan) {
+  emit('register', plan.id)
 }
 </script>
 
 <template>
-  <div class="page-fanclub">
+  <div ref="pageRoot" class="page-fanclub">
     <PageHead kanji="會" title="ファンクラブ" sub="Fan Club · 会員特典とプランのご案内" />
 
-    <p class="page-fanclub__intro">
+    <p class="page-fanclub__intro site-reveal">
       美空ひばりファンクラブは、限定コンテンツやイベント先行予約など、ファンのための特典をご用意しています。
-      あなたにあったプランをお選びいただき、ひばりの世界をより深くお楽しみください。
+      一般会員・プレミアム会員からお選びいただき、ひばりの世界をより深くお楽しみください。
     </p>
 
-    <section class="page-fanclub__section">
+    <section class="page-fanclub__section site-reveal site-reveal--delay-1">
       <SectionTitle title="会員特典" sub="Member Benefits" size="md" />
-      <FanclubBenefits />
+      <FanclubBenefits @use-feature="(f) => emit('use-feature', f)" />
     </section>
 
-    <section class="page-fanclub__section">
+    <section class="page-fanclub__section site-reveal site-reveal--delay-2">
       <SectionTitle title="プラン・料金" sub="Plans &amp; Pricing" size="md" />
       <div class="page-fanclub__plans">
         <FanclubPlanCard
@@ -70,7 +50,7 @@ function goRegister() {
       </div>
     </section>
 
-    <FanclubJoinCta class="page-fanclub__cta" @join="goRegister" />
+    <FanclubJoinCta class="page-fanclub__cta site-reveal site-reveal--delay-3" @join="() => goRegister(plans[0])" />
   </div>
 </template>
 

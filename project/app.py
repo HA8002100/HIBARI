@@ -1,35 +1,120 @@
 import os
+import sys
+import uuid
+import json
+import random
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from flask import Flask, render_template, jsonify, request, session, redirect
+# Flask のリローダー子プロセスでも同ディレクトリのモジュールを import できるようにする
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from flask import Flask, render_template, jsonify, request, session, redirect, send_from_directory
 from dotenv import load_dotenv
+from werkzeug.utils import secure_filename
 
 from sqlalchemy import create_engine
 from sqlalchemy import text
 
-from google import genai
+from usage_limits import (
+    FEATURE_AI_CHAT,
+    FEATURE_BOARD_POST,
+    UsageLimitError,
+    build_usage_status,
+    consume_usage,
+    ensure_guest_id,
+    ensure_usage_schema,
+    get_usage_subject,
+)
+from account_settings import (
+    ensure_account_settings_schema,
+    fetch_account_settings,
+    upsert_payment_settings,
+    change_membership_plan,
+)
+from event_applications import (
+    ensure_event_applications_schema,
+    create_application,
+    fetch_applications_for_account,
+)
+from open_chat import ensure_open_chat_schema, register_open_chat_routes
+from sns import ensure_sns_schema, register_sns_routes
+from sns_posts import register_sns_post_routes
+from sns_stories import register_sns_story_routes
+from sns_profile import register_sns_profile_routes
+from sns_dm import register_sns_dm_routes
+from sns_moderation import register_sns_moderation_routes
+from sns_search import register_sns_search_routes
+from password_utils import (
+    hash_password,
+    normalize_email,
+    needs_password_upgrade,
+    verify_password,
+)
 
-from zoneinfo import ZoneInfo
 
-from werkzeug.security import generate_password_hash, check_password_hash
-
-
-# 初期設定
-load_dotenv()
-app = Flask(__name__)
+# 初期設定（app.py と同じディレクトリの .env / env を読み込む）
+APP_DIR = Path(__file__).resolve().parent
+load_dotenv(APP_DIR / ".env")
+app = Flask(__name__, static_folder="frontend/dist", static_url_path="")
 app.secret_key = "qawsedrftgyhujikolp"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=365)
+
+
+def keep_login_session():
+    session.permanent = True
 
 # DB接続設定
 DATABASE_URL = os.environ.get("DATABASE_URL")
+if not DATABASE_URL:
+    raise SystemExit(
+        "DATABASE_URL が未設定です。"
+        " project/.env または project/env に DATABASE_URL を設定してください。"
+    )
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True
 )
 
-# Gemini API設定
-client = genai.Client(
-    api_key=os.getenv("GEMINI_API_KEY")
-)
+# Gemini API設定（AIチャット用）
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+_genai_client = None
+
+def get_genai_client():
+    """AIチャット利用時のみ google-genai を読み込む（認証APIは未インストールでも起動可能）。
+
+    Client は再利用する。毎回生成してチェーン呼び出しすると、一時 Client が GC され
+    httpx が閉じられて ``Cannot send a request, as the client has been closed.`` になる。
+    """
+    global _genai_client
+    if _genai_client is not None:
+        return _genai_client
+    if not GEMINI_API_KEY:
+        raise RuntimeError(
+            "GEMINI_API_KEY が未設定です。"
+            " project/.env または project/env に GEMINI_API_KEY=... を追加してください。"
+        )
+    try:
+        from google import genai
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "AIチャットには google-genai パッケージが必要です。"
+            " pip install google-genai を実行してください。"
+        ) from exc
+    _genai_client = genai.Client(api_key=GEMINI_API_KEY)
+    return _genai_client
+
+from zoneinfo import ZoneInfo
+
+# 掲示板メディアアップロード
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+POST_UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads", "posts")
+ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "gif", "webp"}
+ALLOWED_VIDEO_EXTENSIONS = {"mp4", "webm", "mov"}
+MAX_POST_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_POST_VIDEO_BYTES = 50 * 1024 * 1024
+
+os.makedirs(POST_UPLOAD_FOLDER, exist_ok=True)
 
 # ユーザーキャッシュ（email -> {user_data, expire_at}）
 user_cache = {}
@@ -41,6 +126,17 @@ user_cache = {}
 
 # SQL実行関数
 #   SELECT
+def row_to_dict(row):
+    """SQLAlchemy Row を辞書に変換"""
+    if row is None:
+        return None
+    if hasattr(row, "_mapping"):
+        return dict(row._mapping)
+    if hasattr(row, "_asdict"):
+        return row._asdict()
+    return dict(row)
+
+
 def fetch_all(sql, params=None):
     with engine.connect() as conn:
 
@@ -80,6 +176,85 @@ def execute_insert(sql, params=None):
             return result.lastrowid
 
         return None
+    
+    
+def ensure_post_media_schema():
+    """掲示板投稿用の video_path カラムを追加（未作成時のみ）"""
+    try:
+        execute(
+            """
+            ALTER TABLE posts
+            ADD COLUMN IF NOT EXISTS video_path VARCHAR(500)
+            """
+        )
+    except Exception as e:
+        print("post media schema:", e)
+
+
+def get_post_media_type(filename):
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext in ALLOWED_IMAGE_EXTENSIONS:
+        return "image"
+    if ext in ALLOWED_VIDEO_EXTENSIONS:
+        return "video"
+    return None
+
+
+def save_post_media_file(file_storage):
+    if not file_storage or not file_storage.filename:
+        return None, None
+
+    original_name = secure_filename(file_storage.filename)
+    media_type = get_post_media_type(original_name)
+    if not media_type:
+        raise ValueError("対応していないファイル形式です")
+
+    file_storage.seek(0, os.SEEK_END)
+    size = file_storage.tell()
+    file_storage.seek(0)
+
+    max_size = MAX_POST_IMAGE_BYTES if media_type == "image" else MAX_POST_VIDEO_BYTES
+    if size > max_size:
+        limit_mb = max_size // (1024 * 1024)
+        raise ValueError(f"ファイルサイズは{limit_mb}MB以下にしてください")
+
+    ext = original_name.rsplit(".", 1)[-1].lower()
+    stored_name = f"{uuid.uuid4().hex}.{ext}"
+    save_path = os.path.join(POST_UPLOAD_FOLDER, stored_name)
+    file_storage.save(save_path)
+
+    public_path = f"/uploads/posts/{stored_name}"
+    return public_path, media_type
+
+
+ensure_post_media_schema()
+ensure_usage_schema(engine)
+ensure_account_settings_schema(engine)
+ensure_event_applications_schema(engine)
+ensure_open_chat_schema(engine)
+ensure_sns_schema(engine)
+
+
+def ensure_contact_schema():
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS contact_inquiries (
+                    inquiry_id SERIAL PRIMARY KEY,
+                    name VARCHAR(128) NOT NULL,
+                    email VARCHAR(256) NOT NULL,
+                    category VARCHAR(64) NOT NULL,
+                    subject VARCHAR(256) NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+        )
+
+
+ensure_contact_schema()
     
     
 # HIBARI用プロンプト生成関数
@@ -162,14 +337,15 @@ def to_jst_str(dt):
 # ユーザーキャッシュ管理
 #   キャッシュからユーザーを取得
 def get_cached_user(email):
-    if email not in user_cache:
+    key = normalize_email(email)
+    if key not in user_cache:
         return None
     
-    cached_data = user_cache[email]
+    cached_data = user_cache[key]
     
     # 有効期限チェック
     if datetime.now() > cached_data['expire_at']:
-        del user_cache[email]
+        del user_cache[key]
         return None
     
     return cached_data['user']
@@ -177,7 +353,8 @@ def get_cached_user(email):
 
 #   ユーザーをキャッシュに保存
 def cache_user(email, user):
-    user_cache[email] = {
+    key = normalize_email(email)
+    user_cache[key] = {
         'user': user,
         'expire_at': datetime.now() + timedelta(minutes=30) # 有効期限: 30分
     }
@@ -203,16 +380,71 @@ def get_session_account_id():
     return account_id
 
 
+def get_membership_for_account(account_id):
+    rows = fetch_all(
+        """
+        SELECT is_premium
+        FROM fanclub_join_historys
+        WHERE account_id = :account_id
+        ORDER BY purchased_at DESC
+        LIMIT 1
+        """,
+        {"account_id": account_id}
+    )
+    if not rows:
+        return None
+    return "premium" if rows[0].is_premium else "general"
+
+
+def is_fanclub_member_account(account_id):
+    return get_membership_for_account(account_id) is not None
+
+
+def build_user_response(account_id, name, email):
+    membership = get_membership_for_account(account_id)
+    return {
+        "account_id": account_id,
+        "name": name,
+        "email": email,
+        "membership": membership,
+        "is_fanclub_member": membership is not None,
+        "is_premium": membership == "premium",
+    }
+
+
+def fetch_account_row(account_id):
+    rows = fetch_all(
+        """
+        SELECT account_id, name, email, password, address
+        FROM accounts
+        WHERE account_id = :account_id
+        """,
+        {"account_id": account_id},
+    )
+    if not rows:
+        return None
+    return row_to_dict(rows[0])
+
+
 ############################################################################
 ### パス
 ############################################################################
+
+@app.route("/", defaults={"path": ""})
+@app.route("/<path:path>")
+def serve_vue(path):
+    full_path = os.path.join(app.static_folder, path)
+    if path and os.path.exists(full_path):
+        return send_from_directory(app.static_folder, path)
+    return send_from_directory(app.static_folder, "index.html")
+
 
 ############################################################################
 ### デバッグページ
 ############################################################################
 
 # デバッグ用 AI美空ひばり
-@app.route("/")
+@app.route("/debug/hibari")
 def index():
     try:
         current_user = get_current_user_from_session()
@@ -332,16 +564,17 @@ def create_account():
         name = data.get("name")
         email = data.get("email")
         password = data.get("password")
+        address = data.get("address")
+        is_premium = data.get("is_premium", False)
 
         if not name or not email or not password:
             return jsonify({"error": "名前、メールアドレス、パスワードは必須項目です"}), 400
 
         name_val = name.strip()
-        email_val = email.strip()
-        password_val = generate_password_hash(password, method="scrypt")
-
-        # 住所は一律でNULLに設定
-        address_val = None
+        email_val = normalize_email(email)
+        password_val = hash_password(password)
+        address_val = address.strip() if isinstance(address, str) and address.strip() else None
+        is_premium_val = bool(is_premium)
 
         account_id = execute_insert(
             """
@@ -367,10 +600,39 @@ def create_account():
             }
         )
 
+        execute_insert(
+            """
+            INSERT INTO fanclub_join_historys (
+                account_id,
+                is_premium,
+                purchased_at
+            )
+            VALUES (
+                :account_id,
+                :is_premium,
+                NOW()
+            )
+            RETURNING fanclub_join_history_id
+            """,
+            {
+                "account_id": account_id,
+                "is_premium": is_premium_val
+            }
+        )
+
+        membership = "premium" if is_premium_val else "general"
+
+        keep_login_session()
+        session["account_id"] = account_id
+        session["name"] = name_val
+        session["email"] = email_val
+        session["membership"] = membership
+
         return jsonify({
             "success": True,
             "message": "登録できました",
-            "account_id": account_id
+            "account_id": account_id,
+            "user": build_user_response(account_id, name_val, email_val),
         }), 201
 
     except Exception as e:
@@ -380,6 +642,42 @@ def create_account():
         }), 500
         
         
+def complete_login(user, password, stored_hash, cached=False):
+    if needs_password_upgrade(stored_hash):
+        try:
+            execute(
+                """
+                UPDATE accounts
+                SET password = :password
+                WHERE account_id = :account_id
+                """,
+                {
+                    "password": hash_password(password),
+                    "account_id": user["account_id"],
+                },
+            )
+            user["password"] = hash_password(password)
+            cache_user(user["email"], user)
+        except Exception as e:
+            print("password upgrade:", e)
+
+    membership = get_membership_for_account(user["account_id"])
+    keep_login_session()
+    session["account_id"] = user["account_id"]
+    session["name"] = user["name"]
+    session["email"] = user["email"]
+    session["membership"] = membership
+    return jsonify({
+        "success": True,
+        "user": build_user_response(
+            user["account_id"],
+            user["name"],
+            user["email"],
+        ),
+        "cached": cached,
+    })
+
+
 # ログイン
 @app.route("/api/login", methods=["POST"])
 def login():
@@ -394,58 +692,44 @@ def login():
         if not email or not password:
             return jsonify({"error": "メールアドレスとパスワードは必須項目です"}), 400
         
-        email = email.strip()
+        email_key = normalize_email(email)
         
         # キャッシュからユーザーをチェック
-        cached_user = get_cached_user(email)
-        if cached_user and check_password_hash(cached_user['password'], password):
-            # Sessionへ保存
-            session["account_id"] = cached_user["account_id"]
-            session["name"] = cached_user["name"]
-            session["email"] = cached_user["email"]
-            
-            return jsonify({
-                "success": True,
-                "user": {
-                    "account_id": cached_user['account_id'],
-                    "name": cached_user['name'],
-                    "email": cached_user['email']
-                },
-                "cached": True
-            })
+        cached_user = get_cached_user(email_key)
+        if cached_user and verify_password(cached_user['password'], password):
+            return complete_login(cached_user, password, cached_user['password'], cached=True)
         
-        # DB から検索
+        # DB から検索（メールは大文字小文字を区別しない）
         result = fetch_all(
-            "SELECT account_id, name, email, password FROM accounts WHERE email = :email",
-            {"email": email}
+            """
+            SELECT account_id, name, email, password
+            FROM accounts
+            WHERE lower(email) = :email
+            """,
+            {"email": email_key}
         )
         
         if not result:
             return jsonify({"error": "認証に失敗しました"}), 401
         
         user = dict(result[0]._mapping)
+        row = row_to_dict(result[0])
+        user = {
+            "account_id": row["account_id"],
+            "name": row["name"],
+            "email": row["email"],
+            "password": row["password"],
+        }
+        stored_hash = user["password"] or ""
         
-        # パスワード確認
-        if not check_password_hash(user['password'], password):
+        # パスワード確認（pbkdf2 / 旧 scrypt 両対応）
+        if not verify_password(stored_hash, password):
             return jsonify({"error": "認証に失敗しました"}), 401
         
         # キャッシュに保存
-        cache_user(email, user)
+        cache_user(email_key, user)
         
-        # Sessionへ保存
-        session["account_id"] = user["account_id"]
-        session["name"] = user["name"]
-        session["email"] = user["email"]
-        
-        return jsonify({
-            "success": True,
-            "user": {
-                "account_id": user['account_id'],
-                "name": user['name'],
-                "email": user['email']
-            },
-            "cached": False
-        })
+        return complete_login(user, password, stored_hash, cached=False)
     
     except Exception as e:
         print(e)
@@ -471,16 +755,281 @@ def me():
             "login": False
         }), 401
 
+    keep_login_session()
     return jsonify({
         "login": True,
-        "user": {
-            "account_id": session["account_id"],
-            "name": session["name"],
-            "email": session["email"]
-        }
+        "user": build_user_response(
+            session["account_id"],
+            session["name"],
+            session["email"]
+        )
     })
-    
 
+
+# アカウント情報取得（会員ページ用）
+@app.route("/api/account", methods=["GET"])
+def get_account():
+    try:
+        account_id = get_session_account_id()
+    except ValueError:
+        return jsonify({"error": "ログインが必要です"}), 401
+
+    row = fetch_account_row(account_id)
+    if not row:
+        return jsonify({"error": "アカウントが見つかりません"}), 404
+
+    user = build_user_response(row["account_id"], row["name"], row["email"])
+    user["address"] = row.get("address") or ""
+    settings = fetch_account_settings(engine, account_id)
+    user["payment_method"] = settings["payment_method"]
+    user["payment_details"] = settings["payment_details"]
+
+    return jsonify({"account": user})
+
+
+# アカウント情報更新（氏名・メール・住所）
+@app.route("/api/account", methods=["PATCH"])
+def update_account():
+    try:
+        account_id = get_session_account_id()
+    except ValueError:
+        return jsonify({"error": "ログインが必要です"}), 401
+
+    data = request.get_json() or {}
+    row = fetch_account_row(account_id)
+    if not row:
+        return jsonify({"error": "アカウントが見つかりません"}), 404
+
+    name = data.get("name", row["name"])
+    email = data.get("email", row["email"])
+    address = data.get("address", row.get("address"))
+
+    if not isinstance(name, str) or not name.strip():
+        return jsonify({"error": "氏名を入力してください"}), 400
+    if not isinstance(email, str) or not email.strip():
+        return jsonify({"error": "メールアドレスを入力してください"}), 400
+
+    name_val = name.strip()
+    email_val = normalize_email(email)
+    address_val = address.strip() if isinstance(address, str) and address.strip() else None
+
+    if email_val != normalize_email(row["email"]):
+        existing = fetch_all(
+            "SELECT account_id FROM accounts WHERE email = :email AND account_id != :account_id",
+            {"email": email_val, "account_id": account_id},
+        )
+        if existing:
+            return jsonify({"error": "このメールアドレスは既に登録されています"}), 409
+
+    execute(
+        """
+        UPDATE accounts
+        SET name = :name, email = :email, address = :address
+        WHERE account_id = :account_id
+        """,
+        {
+            "name": name_val,
+            "email": email_val,
+            "address": address_val,
+            "account_id": account_id,
+        },
+    )
+
+    session["name"] = name_val
+    session["email"] = email_val
+
+    user = build_user_response(account_id, name_val, email_val)
+    user["address"] = address_val or ""
+
+    return jsonify({
+        "success": True,
+        "message": "アカウント情報を更新しました",
+        "account": user,
+        "user": user,
+    })
+
+
+# パスワード変更
+@app.route("/api/account/password", methods=["PATCH"])
+def update_account_password():
+    try:
+        account_id = get_session_account_id()
+    except ValueError:
+        return jsonify({"error": "ログインが必要です"}), 401
+
+    data = request.get_json() or {}
+    current_password = data.get("current_password", "")
+    new_password = data.get("new_password", "")
+
+    if not current_password or not new_password:
+        return jsonify({"error": "現在のパスワードと新しいパスワードを入力してください"}), 400
+    if len(new_password) < 8:
+        return jsonify({"error": "新しいパスワードは8文字以上で設定してください"}), 400
+
+    row = fetch_account_row(account_id)
+    if not row:
+        return jsonify({"error": "アカウントが見つかりません"}), 404
+
+    if not verify_password(row["password"], current_password):
+        return jsonify({"error": "現在のパスワードが正しくありません"}), 401
+
+    new_hash = hash_password(new_password)
+    execute(
+        """
+        UPDATE accounts
+        SET password = :password
+        WHERE account_id = :account_id
+        """,
+        {"password": new_hash, "account_id": account_id},
+    )
+
+    row["password"] = new_hash
+    cache_user(row["email"], row)
+
+    return jsonify({
+        "success": True,
+        "message": "パスワードを変更しました",
+    })
+
+
+@app.route("/api/account/payment", methods=["PATCH"])
+def update_account_payment():
+    try:
+        account_id = get_session_account_id()
+    except ValueError:
+        return jsonify({"error": "ログインが必要です"}), 401
+
+    data = request.get_json() or {}
+    method = data.get("payment_method")
+    details = data.get("payment_details") or {}
+
+    if not method:
+        return jsonify({"error": "支払い方法を選択してください"}), 400
+
+    try:
+        saved = upsert_payment_settings(engine, account_id, method, details)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "支払い方法の更新に失敗しました"}), 500
+
+    return jsonify({
+        "success": True,
+        "message": "支払い方法を更新しました",
+        "payment_method": saved["payment_method"],
+        "payment_details": saved["payment_details"],
+    })
+
+
+@app.route("/api/account/membership", methods=["PATCH"])
+def update_account_membership():
+    try:
+        account_id = get_session_account_id()
+    except ValueError:
+        return jsonify({"error": "ログインが必要です"}), 401
+
+    data = request.get_json() or {}
+    if "is_premium" not in data:
+        return jsonify({"error": "会員プランを指定してください"}), 400
+
+    is_premium = bool(data.get("is_premium"))
+    try:
+        membership = change_membership_plan(engine, account_id, is_premium)
+        session["membership"] = membership
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "会員プランの変更に失敗しました"}), 500
+
+    row = fetch_account_row(account_id)
+    user = build_user_response(row["account_id"], row["name"], row["email"])
+    return jsonify({
+        "success": True,
+        "message": "会員プランを変更しました",
+        "account": user,
+    })
+
+
+@app.route("/api/events/applications", methods=["GET"])
+def list_event_applications():
+    try:
+        account_id = get_session_account_id()
+    except ValueError:
+        return jsonify({"error": "ログインが必要です"}), 401
+
+    try:
+        items = fetch_applications_for_account(engine, account_id)
+        return jsonify(items)
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "申込履歴の取得に失敗しました"}), 500
+
+
+@app.route("/api/events/<event_key>/apply", methods=["POST"])
+def apply_to_event(event_key):
+    data = request.get_json() or {}
+    name = (data.get("name") or "").strip()
+    email = (data.get("email") or "").strip()
+    note = (data.get("note") or "").strip()
+
+    account_id = session.get("account_id")
+    if account_id and not name:
+        name = session.get("name") or ""
+    if account_id and not email:
+        email = session.get("email") or ""
+
+    if not name:
+        return jsonify({"error": "お名前を入力してください"}), 400
+
+    try:
+        result = create_application(engine, event_key, account_id, name, email, note)
+        return jsonify({
+            "success": True,
+            "message": "イベントへの申込を受け付けました",
+            **result,
+        }), 201
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "申込の登録に失敗しました"}), 500
+
+
+@app.route("/api/contact", methods=["POST"])
+def submit_contact():
+    data = request.get_json() or {}
+    name = (data.get("name") or "").strip()
+    email = (data.get("email") or "").strip()
+    category = (data.get("category") or "").strip()
+    subject = (data.get("subject") or "").strip()
+    body = (data.get("body") or "").strip()
+
+    if not all([name, email, category, subject, body]):
+        return jsonify({"error": "必須項目を入力してください"}), 400
+
+    try:
+        inquiry_id = execute_insert(
+            """
+            INSERT INTO contact_inquiries (name, email, category, subject, body)
+            VALUES (:name, :email, :category, :subject, :body)
+            RETURNING inquiry_id
+            """,
+            {
+                "name": name,
+                "email": email,
+                "category": category,
+                "subject": subject,
+                "body": body,
+            },
+        )
+        return jsonify({
+            "success": True,
+            "message": "お問い合わせを受け付けました",
+            "inquiry_id": inquiry_id,
+        }), 201
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "送信に失敗しました"}), 500
+
+    
 # ルーム一覧取得
 @app.route("/api/rooms")
 def rooms():
@@ -625,12 +1174,13 @@ def chat():
                 {user_input}
             """
 
-            title_response = client.models.generate_content(
+            genai_client = get_genai_client()
+            title_response = genai_client.models.generate_content(
                 model="gemini-3.1-flash-lite",
                 contents=title_prompt
             )
 
-            room_name = title_response.text.strip() or "新しいチャット"
+            room_name = (title_response.text or "").strip() or "新しいチャット"
 
             room_id = execute_insert(
                 """
@@ -726,13 +1276,16 @@ def chat():
             }
         )
 
-        # AI応答生成
-        response = client.models.generate_content(
+        # AI応答生成（Client 参照を保持してから呼ぶ）
+        genai_client = get_genai_client()
+        response = genai_client.models.generate_content(
             model="gemini-3.1-flash-lite",
             contents=prompt
         )
 
-        ai_text = response.text.strip()
+        ai_text = (response.text or "").strip()
+        if not ai_text:
+            raise RuntimeError("Gemini から空の応答が返りました")
 
         # assistantメッセージ保存
         execute(
@@ -763,10 +1316,56 @@ def chat():
         })
 
     except Exception as e:
-        print(e)
+        print(f"AI chat error: {type(e).__name__}: {e}")
         return jsonify({
             "error": "AIエラー"
         }), 500
+
+
+USAGE_FEATURE_SLUGS = {
+    "ai-chat": FEATURE_AI_CHAT,
+    "board-post": FEATURE_BOARD_POST,
+}
+
+
+def _resolve_usage_feature(slug):
+    feature = USAGE_FEATURE_SLUGS.get(slug)
+    if not feature:
+        return None, jsonify({"error": "不明な機能です"}), 400
+    return feature, None, None
+
+
+@app.route("/api/usage/<feature_slug>", methods=["GET"])
+def get_feature_usage(feature_slug):
+    feature, err_resp, err_code = _resolve_usage_feature(feature_slug)
+    if err_resp is not None:
+        return err_resp, err_code
+    try:
+        subject = get_usage_subject(session, get_membership_for_account)
+        status = build_usage_status(subject, feature, engine)
+        return jsonify(status)
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "利用状況の取得に失敗しました"}), 500
+
+
+@app.route("/api/usage/<feature_slug>/consume", methods=["POST"])
+def consume_feature_usage(feature_slug):
+    feature, err_resp, err_code = _resolve_usage_feature(feature_slug)
+    if err_resp is not None:
+        return err_resp, err_code
+    try:
+        subject = get_usage_subject(session, get_membership_for_account)
+        status = consume_usage(subject, feature, engine)
+        return jsonify(status)
+    except UsageLimitError as e:
+        return jsonify({
+            "error": e.message,
+            **(e.status or {}),
+        }), 429
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "利用回数の更新に失敗しました"}), 500
 
 
 # 投稿一覧取得
@@ -785,6 +1384,7 @@ def get_posts():
                 p.age,
                 p.location,
                 p.image_path,
+                p.video_path,
                 (
                     SELECT COUNT(*)
                     FROM likes l
@@ -807,6 +1407,7 @@ def get_posts():
                 "age": row.age,
                 "location": row.location,
                 "image_path": row.image_path,
+                "video_path": getattr(row, "video_path", None),
                 "like_count": row.like_count
             })
 
@@ -861,10 +1462,58 @@ def get_songs():
         return jsonify({"error": "曲一覧取得エラー"}), 500
 
 
+# 掲示板メディアアップロード
+@app.route("/api/posts/upload", methods=["POST"])
+def upload_post_media():
+    ensure_guest_id(session)
+    subject = get_usage_subject(session, get_membership_for_account)
+    try:
+        usage = build_usage_status(subject, FEATURE_BOARD_POST, engine)
+        if not usage["can_use"]:
+            return jsonify({
+                "error": "投稿上限に達しています。",
+                **usage,
+            }), 429
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "利用状況の確認に失敗しました"}), 500
+
+    file = request.files.get("file")
+    if not file:
+        return jsonify({"error": "ファイルがありません"}), 400
+
+    try:
+        public_path, media_type = save_post_media_file(file)
+        return jsonify({
+            "path": public_path,
+            "media_type": media_type,
+        })
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        print(e)
+        return jsonify({"error": "アップロードに失敗しました"}), 500
+
+
+@app.route("/uploads/posts/<path:filename>")
+def serve_post_upload(filename):
+    safe_name = secure_filename(filename)
+    return send_from_directory(POST_UPLOAD_FOLDER, safe_name)
+
+
 # 投稿作成
 @app.route("/api/posts", methods=["POST"])
 def create_post():
     try:
+        subject = get_usage_subject(session, get_membership_for_account)
+        try:
+            consume_usage(subject, FEATURE_BOARD_POST, engine)
+        except UsageLimitError as e:
+            return jsonify({
+                "error": e.message,
+                **(e.status or {}),
+            }), 429
+
         data = request.get_json()
         post_id = execute_insert(
             """
@@ -875,7 +1524,8 @@ def create_post():
                 name,
                 age,
                 location,
-                image_path
+                image_path,
+                video_path
             )
             VALUES (
                 :song_id,
@@ -884,7 +1534,8 @@ def create_post():
                 :name,
                 :age,
                 :location,
-                :image_path
+                :image_path,
+                :video_path
             )
             RETURNING post_id
             """,
@@ -895,13 +1546,16 @@ def create_post():
                 "name": data.get("name"),
                 "age": data.get("age"),
                 "location": data.get("location"),
-                "image_path": data.get("image_path")
+                "image_path": data.get("image_path"),
+                "video_path": data.get("video_path"),
             }
         )
 
         return jsonify({
             "message": "投稿しました",
-            "post_id": post_id
+            "post_id": post_id,
+            "image_path": data.get("image_path"),
+            "video_path": data.get("video_path"),
         })
 
     except Exception as e:
@@ -1296,7 +1950,382 @@ def create_fanclub():
     except Exception as e:
         print(e)
         return jsonify({"error": "ファンクラブ登録エラー", "detail": str(e)}), 500
- 
+    
+    
+QUIZ_FILE = "quizzes.json"
+RANKING_FILE = "ranking.json"
+
+def load_quizzes():
+    """JSONファイルからクイズデータを読み込む。なければ初期データを保存して返す。"""
+    if not os.path.exists(QUIZ_FILE):
+        initial_quizzes = [
+            {
+                "quiz_id": 1,
+                "question": "美空ひばりさんが9歳でデビューした際、最初に名乗っていたステージ名は次のうちどれでしょう？",
+                "option_a": "美空ひばり",
+                "option_b": "美空風童",
+                "option_c": "美空ひばり子",
+                "option_d": "美空ひばり美",
+                "correct_answer": "B",
+                "explanation": "デビュー当初は「美空風童（みそらふうどう）」を名乗っていました。その後、劇場の支配人から「美空ひばり」の名を贈られました。"
+            },
+            {
+                "quiz_id": 2,
+                "question": "美空ひばりさんの大ヒット曲であり、映画の主題歌にもなった「リンゴ追分」。この曲のイントロや間奏に入る有名なセリフといえば何でしょう？",
+                "option_a": "「お父さん、私やるわ」",
+                "option_b": "「リンゴの花びらが風に舞う」",
+                "option_c": "「お岩木山のふもとでね」",
+                "option_d": "「あぁ、懐かしき我が故郷」",
+                "correct_answer": "C",
+                "explanation": "「お岩木山のふもとでね、リンゴの花びらが風に散るのが…」という、故郷を想う切ないナレーション（セリフ）が非常に有名です。"
+            },
+            {
+                "quiz_id": 3,
+                "question": "昭和20年代後半から30年代にかけて、美空ひばり・江利チエミ・雪村いづみの3人は、その絶大な人気から「何人娘」と呼ばれたでしょう？",
+                "option_a": "三人娘",
+                "option_b": "昭和三姉妹",
+                "option_c": "レトロガールズ",
+                "option_d": "歌謡三羽烏",
+                "correct_answer": "A",
+                "explanation": "昭和の歌謡界を牽引した3人は「三人娘（元祖三人娘）」として映画やステージで大活躍し、一世を風靡しました。"
+            },
+            {
+                "quiz_id": 4,
+                "question": "美空ひばりさんの生前最後のシングルであり、後に昭和を代表する不朽の名曲となった曲のタイトルは何でしょう？",
+                "option_a": "哀愁波止場",
+                "option_b": "悲しき口笛",
+                "option_c": "川の流れのように",
+                "option_d": "みだれ髪",
+                "correct_answer": "C",
+                "explanation": "1989年に発表された「川の流れのように」が最後のシングルとなり、ひばりさんの代名詞にして昭和歌謡の頂点として愛され続けています。"
+            },
+            {
+                "quiz_id": 5,
+                "question": "美空ひばりさんが、映画『悲しき口笛』の劇中でシルクハットをかぶり、男装姿で歌って大ヒットさせた当時の年齢はいくつだったでしょう？",
+                "option_a": "12歳",
+                "option_b": "15歳",
+                "option_c": "18歳",
+                "option_d": "20歳",
+                "correct_answer": "A",
+                "explanation": "わずか12歳（小学6年生の年齢）にして、大人顔負けの男装姿と抜群の歌唱力で歌い上げ、天才少女として日本中を驚かせました。"
+            },
+            {
+                "quiz_id": 6,
+                "question": "昭和レトロな街並みでおなじみ。かつて東京・新宿にあり、美空ひばりさんも数々の名ステージを踏んだ、昭和のエンタメの殿堂といえばどこでしょう？",
+                "option_a": "浅草ロック座",
+                "option_b": "新宿コマ劇場",
+                "option_c": "日本劇場（日劇）",
+                "option_d": "浅草国際劇場",
+                "correct_answer": "B",
+                "explanation": "「演歌の殿堂」とも呼ばれた新宿コマ劇場は、美空ひばりさんをはじめとする大物歌手の座長公演が数多く行われた伝説の劇場です。"
+            },
+            {
+                "quiz_id": 7,
+                "question": "美空ひばりさんが昭和64年（1989年）に女性として「初めて」受賞した、国から贈られる最高の栄誉は何でしょう？",
+                "option_a": "文化勲章",
+                "option_b": "紫綬褒章",
+                "option_c": "国民栄誉賞",
+                "option_d": "日本レコード大賞 功労賞",
+                "correct_answer": "C",
+                "explanation": "ひばりさんは逝去後の1989年7月に、女性として、また歌手として「初」の国民栄誉賞を受賞しました。"
+            },
+            {
+                "quiz_id": 8,
+                "question": "美空ひばりさんのシングル売上の中で、最も売上枚数が多かった（約200万枚）とされる名曲はどれでしょう？",
+                "option_a": "柔（やわら）",
+                "option_b": "真赤な太陽",
+                "option_c": "港町十三番地",
+                "option_d": "川の流れのように",
+                "correct_answer": "A",
+                "explanation": "1964年の東京オリンピックの年にリリースされた「柔」が、約190万〜200万枚を超える自己最大のミリオンセラーを記録しました。"
+            },
+            {
+                "quiz_id": 9,
+                "question": "グループサウンズ風の軽快なリズムに乗り、ミニスカート姿のダンサーを従えて歌った、1967年発売のひばりさんの大ヒットポップスナンバーは何でしょう？",
+                "option_a": "お祭りマンボ",
+                "option_b": "真赤な太陽",
+                "option_c": "車屋さん",
+                "option_d": "愛燦燦（あいさんさん）",
+                "correct_answer": "B",
+                "explanation": "ジャッキー吉川とブルー・コメッツをバックに従えて歌った「真赤な太陽」は、それまでの演歌・歌謡曲のイメージを覆すモダンな大ヒット曲となりました。"
+            },
+            {
+                "quiz_id": 10,
+                "question": "昭和の家庭の定番レトロ家電。当時は「チリチリ…」とぜんまいを巻く音とともに、テレビの前にみんなが集まった『時間制限』を測る道具は何でしょう？",
+                "option_a": "蓄音機",
+                "option_b": "ダイヤル式電話",
+                "option_c": "キッチンタイマー（砂時計）",
+                "option_d": "ぜんまい式タイマー",
+                "correct_answer": "D",
+                "explanation": "昭和の家庭の台所や居間で活躍した「ぜんまい式タイマー」は、ベルの素朴な音がレトロで愛らしい、当時の生活の必需品でした。"
+            }
+        ]
+        save_json(QUIZ_FILE, initial_quizzes)
+        return initial_quizzes
+    
+    with open(QUIZ_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+def load_ranking():
+    """JSONファイルからランキングデータを読み込む"""
+    if not os.path.exists(RANKING_FILE):
+        initial_data = [
+            {"name": "銀座のすずめ", "score": 2380, "created_at": "2026-01-01 12:00:00"},
+            {"name": "リンゴ並木", "score": 1820, "created_at": "2026-01-02 15:30:00"},
+            {"name": "コマ劇場通い", "score": 1410, "created_at": "2026-01-03 18:45:00"},
+            {"name": "蓄音機ロマン", "score": 950, "created_at": "2026-01-04 20:10:00"}
+        ]
+        save_json(RANKING_FILE, initial_data)
+        return initial_data
+    
+    with open(RANKING_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+def save_json(filepath, data):
+    """データをJSONファイルに書き込む"""
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=4)
+
+# クイズ一覧を取得
+@app.route("/api/quizzes", methods=["GET"])
+def get_quizzes():
+    try:
+        quizzes = load_quizzes()
+        random_quizzes = list(quizzes)
+        random.shuffle(random_quizzes)
+        return jsonify(random_quizzes)
+    except Exception as e:
+        return jsonify({"error": f"クイズの取得エラー: {str(e)}"}), 500
+
+# クイズ解答判定
+@app.route("/api/quizzes/answer", methods=["POST"])
+def answer_quiz():
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({"error": "JSONデータが空です"}), 400
+            
+        quiz_id = data.get("quiz_id")
+        user_answer = data.get("user_answer")
+
+        if quiz_id is None or user_answer is None:
+            return jsonify({"error": "クイズIDと回答は必須項目です"}), 400
+
+        quizzes = load_quizzes()
+        quiz = next((q for q in quizzes if q["quiz_id"] == int(quiz_id)), None)
+
+        if not quiz:
+            return jsonify({"error": "該当するクイズが見つかりません"}), 404
+
+        correct_answer = quiz["correct_answer"]
+        explanation = quiz["explanation"]
+        is_correct = (user_answer.strip().upper() == correct_answer.strip().upper())
+
+        return jsonify({
+            "quiz_id": quiz_id,
+            "is_correct": is_correct,
+            "correct_answer": correct_answer,
+            "explanation": explanation
+        })
+    except Exception as e:
+        return jsonify({"error": f"クイズ解答処理エラー: {str(e)}"}), 500
+
+# ランキング取得
+@app.route("/api/quizzes/ranking", methods=["GET"])
+def get_quiz_ranking():
+    try:
+        ranking = load_ranking()
+        sorted_ranking = sorted(ranking, key=lambda x: x.get("score", 0), reverse=True)
+        
+        ranking_list = []
+        current_rank = 1
+        for index, item in enumerate(sorted_ranking):
+            if index > 0 and item.get("score") < sorted_ranking[index - 1].get("score"):
+                current_rank = index + 1
+                
+            ranking_list.append({
+                "rank": current_rank,
+                "name": item.get("name", "匿名希望"),
+                "score": item.get("score", 0),
+                "created_at": item.get("created_at", "---")
+            })
+        return jsonify(ranking_list[:10])
+    except Exception as e:
+        return jsonify({"error": f"ランキング情報の取得エラー: {str(e)}"}), 500
+
+# スコア登録
+@app.route("/api/quizzes/ranking", methods=["POST"])
+def submit_ranking_score():
+    try:
+        data = request.get_json()
+        if not data or "score" not in data:
+            return jsonify({"error": "スコアは必須項目です"}), 400
+
+        name = data.get("name", "匿名希望")
+        score = int(data["score"])
+        name_val = name.strip() if name.strip() else "匿名希望"
+
+        ranking = load_ranking()
+        
+        jst = timezone(timedelta(hours=9))
+        now_jst = datetime.now(jst).strftime("%Y-%m-%d %H:%M:%S")
+
+        new_record = {
+            "name": name_val[:15],
+            "score": score,
+            "created_at": now_jst
+        }
+        ranking.append(new_record)
+        save_json(RANKING_FILE, ranking)
+
+        return jsonify({
+            "message": "ランキングに登録されました！",
+            "name": name_val,
+            "score": score
+        })
+    except Exception as e:
+        return jsonify({"error": f"ランキング登録エラー: {str(e)}"}), 500
+
+# 通常表示用
+from flask import render_template
+@app.route("/quiz")
+def quiz_view():
+    return render_template("quiz.html")
+
+@app.route('/debug/quizzes')
+def debug_quizzes():
+    try:
+        # セッション等からログインユーザーを判定
+        current_user = None
+        if 'get_current_user_from_session' in globals():
+            current_user = get_current_user_from_session()
+        elif 'session' in globals() and 'user' in session:
+            current_user = session['user']
+
+        # 埋め込み文字列の作成
+        user_str = str(current_user) if current_user else ""
+        logged_in_str = "true" if current_user else "false"
+
+        # HTMLを直接テキストとして安全にロード（Jinja2エンジンを通さない）
+        template_path = os.path.join(app.root_path, 'templates', 'debug_quiz.html')
+        with open(template_path, 'r', encoding='utf-8') as f:
+            html_content = f.read()
+
+        # HTML内のプレースホルダーを単純かつ安全に文字列置換
+        html_content = html_content.replace('{% if current_user %}{{ current_user }}{% endif %}', user_str)
+        html_content = html_content.replace('{% if is_logged_in %}true{% else %}false{% endif %}', logged_in_str)
+
+        return html_content
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc())
+        return f"テンプレート読み込みエラー: {e}", 500
+
+
+register_open_chat_routes(
+    app,
+    engine,
+    fetch_all=fetch_all,
+    execute=execute,
+    execute_insert=execute_insert,
+    row_to_dict=row_to_dict,
+    get_session_account_id=get_session_account_id,
+    get_membership_for_account=get_membership_for_account,
+    fetch_account_row=fetch_account_row,
+    to_jst_str=to_jst_str,
+)
+
+register_sns_routes(
+    app,
+    engine,
+    fetch_all=fetch_all,
+    execute=execute,
+    execute_insert=execute_insert,
+    row_to_dict=row_to_dict,
+    get_session_account_id=get_session_account_id,
+    get_membership_for_account=get_membership_for_account,
+    fetch_account_row=fetch_account_row,
+    to_jst_str=to_jst_str,
+)
+
+register_sns_post_routes(
+    app,
+    engine,
+    fetch_all=fetch_all,
+    execute=execute,
+    execute_insert=execute_insert,
+    row_to_dict=row_to_dict,
+    get_session_account_id=get_session_account_id,
+    get_membership_for_account=get_membership_for_account,
+    fetch_account_row=fetch_account_row,
+    to_jst_str=to_jst_str,
+)
+
+register_sns_story_routes(
+    app,
+    engine,
+    fetch_all=fetch_all,
+    execute=execute,
+    execute_insert=execute_insert,
+    row_to_dict=row_to_dict,
+    get_session_account_id=get_session_account_id,
+    get_membership_for_account=get_membership_for_account,
+    fetch_account_row=fetch_account_row,
+    to_jst_str=to_jst_str,
+)
+
+register_sns_profile_routes(
+    app,
+    engine,
+    fetch_all=fetch_all,
+    execute=execute,
+    execute_insert=execute_insert,
+    row_to_dict=row_to_dict,
+    get_session_account_id=get_session_account_id,
+    get_membership_for_account=get_membership_for_account,
+    fetch_account_row=fetch_account_row,
+    to_jst_str=to_jst_str,
+)
+
+register_sns_dm_routes(
+    app,
+    engine,
+    fetch_all=fetch_all,
+    execute=execute,
+    execute_insert=execute_insert,
+    row_to_dict=row_to_dict,
+    get_session_account_id=get_session_account_id,
+    get_membership_for_account=get_membership_for_account,
+    fetch_account_row=fetch_account_row,
+    to_jst_str=to_jst_str,
+)
+
+register_sns_moderation_routes(
+    app,
+    engine,
+    fetch_all=fetch_all,
+    execute=execute,
+    execute_insert=execute_insert,
+    row_to_dict=row_to_dict,
+    get_session_account_id=get_session_account_id,
+    get_membership_for_account=get_membership_for_account,
+    fetch_account_row=fetch_account_row,
+    to_jst_str=to_jst_str,
+)
+
+register_sns_search_routes(
+    app,
+    engine,
+    fetch_all=fetch_all,
+    execute=execute,
+    execute_insert=execute_insert,
+    row_to_dict=row_to_dict,
+    get_session_account_id=get_session_account_id,
+    get_membership_for_account=get_membership_for_account,
+    fetch_account_row=fetch_account_row,
+    to_jst_str=to_jst_str,
+)
+
 
 ############################################################################
 ### 実行制御

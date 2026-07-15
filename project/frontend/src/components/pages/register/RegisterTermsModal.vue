@@ -5,6 +5,7 @@
  * イベント: agree（同意）/ close（閉じる）
  */
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { SITE_NAME } from '../../../constants/site.js'
 
 const emit = defineEmits(['agree', 'close'])
 
@@ -57,7 +58,7 @@ onUnmounted(() => {
           <h3 class="terms__h3">利用規約</h3>
           <p class="terms__p">第1条（適用）</p>
           <p class="terms__p">
-            本規約は、美空ひばりファンクラブ（以下「当会」といいます）が提供する会員向けサービス（以下「本サービス」といいます）の利用に関する条件を、本サービスを利用する会員（以下「会員」といいます）と当会との間で定めるものです。
+            本規約は、{{ SITE_NAME }} が提供するファンクラブ会員向けサービス（以下「本サービス」といいます）の利用に関する条件を、本サービスを利用する会員（以下「会員」といいます）と当プラットフォームとの間で定めるものです。
           </p>
           <p class="terms__p">第2条（会員登録）</p>
           <p class="terms__p">
@@ -153,11 +154,12 @@ onUnmounted(() => {
   width: 100%;
   max-width: 620px;
   max-height: 85vh;
-  background: var(--site-surface);
+  background: var(--site-surface) !important;
   border: 1px solid var(--kin-500);
   border-radius: var(--site-radius-lg);
   box-shadow: var(--site-shadow-md);
   overflow: hidden;
+  color: var(--site-text) !important;
 }
 .terms__header {
   display: flex;
@@ -171,18 +173,18 @@ onUnmounted(() => {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: var(--site-text);
+  color: var(--site-text) !important;
 }
 .terms__close {
   background: transparent;
   border: 0;
-  color: var(--site-text-muted);
+  color: var(--site-text-muted) !important;
   cursor: pointer;
   font-size: 20px;
   line-height: 1;
 }
 .terms__close:hover {
-  color: var(--murasaki-700);
+  color: var(--murasaki-700) !important;
 }
 .terms__rule {
   margin: 16px 28px 0;
@@ -206,14 +208,14 @@ onUnmounted(() => {
   font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: var(--murasaki-700);
+  color: var(--murasaki-700) !important;
 }
 .terms__p {
   margin: 0 0 12px;
   font-family: var(--ff-sans-jp);
   font-size: 13px;
   line-height: 1.9;
-  color: var(--site-text-muted);
+  color: var(--site-text) !important;
 }
 .terms__footer {
   flex-shrink: 0;

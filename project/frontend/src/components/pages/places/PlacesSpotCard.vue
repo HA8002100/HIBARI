@@ -8,10 +8,14 @@ import Photo from '../../ui/Photo.vue'
 import UiIco from '../../ui/UiIco.vue'
 import UiButton from '../../ui/UiButton.vue'
 import { HIBARU_DATA } from '../../../data/hibaruData.js'
+import { aosAttrs } from '../../../lib/aos.js'
+
+const imageFailed = ref(false)
 
 const props = defineProps({
   spot: { type: Object, required: true },
   isFavorite: { type: Boolean, default: false },
+  index: { type: Number, default: 0 },
 })
 
 const emit = defineEmits(['toggle-favorite', 'select'])
@@ -32,12 +36,41 @@ function onFavoriteClick(e) {
   e.stopPropagation()
   emit('toggle-favorite', props.spot.id)
 }
+
+function onShareClick(e) {
+  e.stopPropagation()
+  const text = `${props.spot.name} — ${props.spot.area}`
+  const url = window.location.href
+  if (navigator.share) {
+    navigator.share({ title: props.spot.name, text, url }).catch(() => {})
+    return
+  }
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(`${text}\n${url}`)
+  }
+}
 </script>
 
 <template>
-  <article class="places-spot-card">
-    <div class="places-spot-card__photo">
-      <Photo :w="320" :h="160" :caption="spot.name" variant="sepia" class="places-spot-card__ph" />
+  <article class="places-spot-card motion-card" v-bind="aosAttrs(index * 80)">
+    <div class="places-spot-card__photo motion-image">
+      <img
+        v-if="spot.image && !imageFailed"
+        :src="spot.image"
+        :alt="spot.name"
+        class="places-spot-card__img"
+        loading="lazy"
+        decoding="async"
+        @error="imageFailed = true"
+      />
+      <Photo
+        v-else
+        :w="320"
+        :h="160"
+        :caption="spot.name"
+        variant="sepia"
+        class="places-spot-card__ph"
+      />
       <span class="places-spot-card__cat">{{ categoryLabel }}</span>
       <span v-if="spot.visitable" class="places-spot-card__badge places-spot-card__badge--open">見学可</span>
       <span v-else class="places-spot-card__badge places-spot-card__badge--closed">閉館</span>
@@ -64,10 +97,10 @@ function onFavoriteClick(e) {
       </div>
 
       <div class="places-spot-card__actions">
-        <UiButton variant="outline" size="sm" @click="expanded = !expanded">
+        <UiButton variant="outline" size="sm" class="motion-button" @click="expanded = !expanded">
           {{ expanded ? '閉じる' : '詳細を見る' }}
         </UiButton>
-        <button type="button" class="places-spot-card__share" aria-label="共有（準備中）" title="共有機能は準備中です">
+        <button type="button" class="places-spot-card__share" aria-label="共有" title="共有する" @click="onShareClick">
           <span class="places-spot-card__share-icon" aria-hidden="true">↗</span>
         </button>
         <button
@@ -106,6 +139,13 @@ function onFavoriteClick(e) {
 .places-spot-card__ph {
   width: 100% !important;
   height: 160px !important;
+}
+.places-spot-card__img {
+  display: block;
+  width: 100%;
+  height: 160px;
+  object-fit: cover;
+  object-position: center;
 }
 .places-spot-card__cat {
   position: absolute;

@@ -7,12 +7,22 @@ export const PAGE_IMAGES = {
   disco: 'cd-image.png',
   gallery: 'misorahibari-image.png',
   events: 'misorahibari-chair.png',
-  fanclub: 'fanclub-image.png',
+  fanclub: 'fanlogo.png',
+  /** 献花ページ — 花選択ボタン用ブーケ画像 */
+  kenka: 'kenka-image.png',
   benefits: 'benefits-image.png',
+  /** Music Memory Book — ヒーロービジュアル（歩み・ディスコと同じ肖像） */
+  memoryBook: 'misorahibari-profile-hero.png',
 }
 
 /** ページヒーロー共通メインビジュアル */
 export const PAGE_HERO_IMAGE = 'misorahibari-mike-image.png'
+
+/** 歩みページヒーロー肖像 */
+export const PROFILE_HERO_IMAGE = 'misorahibari-profile-hero.png'
+
+/** 歩みページサイドバー肖像 */
+export const PROFILE_SIDEBAR_IMAGE = 'misorahibari-profile-sidebar.png'
 
 /** @param {string} filename */
 export function pageImageUrl(filename) {

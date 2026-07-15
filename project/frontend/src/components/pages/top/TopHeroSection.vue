@@ -1,20 +1,64 @@
 <script setup>
 /**
  * 部品名: ホーム — ヒーローエリア
- * 用途: 全幅背景動画・コピー・CTA・AIカード・80周年バッジ
+ * 用途: 全幅背景動画・コピー・CTA（script 連動パララックス）
  */
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import UiButton from '../../ui/UiButton.vue'
-import TopAiCard from './TopAiCard.vue'
 import { HIBARU_DATA } from '../../../data/hibaruData.js'
+import { useHeroParallax } from '../../../composables/useHeroParallax.js'
+import { whenSiteReady, prefersReducedMotion } from '../../../composables/useSiteReady.js'
 
-const emit = defineEmits(['open-auth', 'scroll-enjoy', 'open-ai'])
+const emit = defineEmits(['open-auth', 'open-ai', 'scroll-enjoy'])
 
 const heroVideoSrc = HIBARU_DATA.homeHeroVideo?.src || HIBARU_DATA.homePromoVideo.src
+
+const heroRef = ref(null)
+const videoFailed = ref(false)
+const { heroStyle, heroActive } = useHeroParallax(heroRef)
+
+const revealTitle = ref(false)
+const revealSub = ref(false)
+const revealCta = ref(false)
+
+let revealTimers = []
+let cleanupReady = null
+
+function startHeroReveal() {
+  if (prefersReducedMotion()) {
+    revealTitle.value = true
+    revealSub.value = true
+    revealCta.value = true
+    return
+  }
+  revealTimers.push(window.setTimeout(() => { revealTitle.value = true }, 280))
+  revealTimers.push(window.setTimeout(() => { revealSub.value = true }, 520))
+  revealTimers.push(window.setTimeout(() => { revealCta.value = true }, 780))
+}
+
+onMounted(() => {
+  cleanupReady = whenSiteReady(startHeroReveal)
+})
+
+onBeforeUnmount(() => {
+  cleanupReady?.()
+  revealTimers.forEach(clearTimeout)
+  revealTimers = []
+})
 </script>
 
 <template>
-  <section class="home-hero" aria-label="メインビジュアル">
+  <section
+    ref="heroRef"
+    class="home-hero"
+    :class="{ 'home-hero--active': heroActive }"
+    :style="heroStyle"
+    aria-label="メインビジュアル"
+  >
+    <div v-if="videoFailed" class="home-hero__fallback" aria-hidden="true" />
+
     <video
+      v-show="!videoFailed"
       class="home-hero__video"
       autoplay
       muted
@@ -22,43 +66,62 @@ const heroVideoSrc = HIBARU_DATA.homeHeroVideo?.src || HIBARU_DATA.homePromoVide
       playsinline
       preload="auto"
       aria-hidden="true"
+      @error="videoFailed = true"
     >
       <source :src="heroVideoSrc" type="video/mp4" />
     </video>
 
     <div class="home-hero__overlay" aria-hidden="true" />
+    <div class="home-hero__light" aria-hidden="true" />
 
     <div class="home-hero__inner">
       <div class="home-hero__copy">
-        <h1 class="home-hero__title">
+        <h1
+          class="home-hero__title home-hero-reveal"
+          :class="{ 'is-revealed': revealTitle }"
+        >
           永遠の歌声、<br />
           美空ひばりとともに。
         </h1>
-        <p class="home-hero__sub">
+        <p
+          class="home-hero__sub home-hero-reveal"
+          :class="{ 'is-revealed': revealSub }"
+        >
           美空ひばりの魅力を、もっと深く、もっと身近に。<br />
           ここだけの体験を、あなたに。
         </p>
-        <div class="home-hero__cta">
-          <UiButton variant="primary" size="lg" @click="emit('open-auth', 'register')">
-            新規登録（無料）
+        <div
+          class="home-hero__cta home-hero-reveal home-hero-reveal--cta"
+          :class="{ 'is-revealed': revealCta }"
+        >
+          <UiButton
+            variant="primary"
+            size="lg"
+            class="home-cta-btn motion-cta-shine"
+            @click="emit('open-auth', 'register')"
+          >
+            ファンクラブ特典を見る
           </UiButton>
-          <UiButton variant="outline" size="lg" @click="emit('scroll-enjoy')">
-            サイトの楽しみ方
+          <UiButton
+            variant="outline"
+            size="lg"
+            class="home-cta-btn home-cta-btn--outline"
+            @click="emit('open-ai')"
+          >
+            AIひばり
           </UiButton>
-        </div>
-      </div>
-
-      <div class="home-hero__side">
-        <TopAiCard @open-ai="emit('open-ai')" />
-        <div class="home-hero__anniversary" aria-label="芸能生活80周年記念">
-          <div class="home-hero__anniversary-ring">
-            <span class="home-hero__anniversary-num">80</span>
-            <span class="home-hero__anniversary-unit">周年</span>
-          </div>
-          <p class="home-hero__anniversary-text">芸能生活<br />80周年<br />記念サイト</p>
         </div>
       </div>
     </div>
+
+    <button
+      type="button"
+      class="home-hero__scroll home-hero__scroll-cue"
+      aria-label="下へスクロール"
+      @click="emit('scroll-enjoy')"
+    >
+      <span class="home-hero__scroll-icon" aria-hidden="true">⌄</span>
+    </button>
   </section>
 </template>
 
@@ -92,25 +155,28 @@ const heroVideoSrc = HIBARU_DATA.homeHeroVideo?.src || HIBARU_DATA.homePromoVide
   filter: contrast(1.05);
 }
 
+.home-hero__fallback {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    linear-gradient(118deg, rgba(255, 249, 246, 0.95) 0%, rgba(248, 236, 228, 0.88) 42%, rgba(93, 58, 107, 0.22) 100%),
+    radial-gradient(ellipse 80% 60% at 70% 30%, rgba(201, 169, 97, 0.18), transparent 70%);
+}
+
 .home-hero__overlay {
   position: absolute;
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0.06) 0%,
-    rgba(255, 255, 255, 0.02) 22%,
-    transparent 38%
-  );
 }
 
 .home-hero__inner {
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(280px, 1fr) minmax(280px, 360px);
-  gap: var(--sp-7);
+  grid-template-columns: minmax(280px, 1fr);
+  justify-items: start;
   align-items: center;
   max-width: 1400px;
   margin: 0 auto;
@@ -120,14 +186,16 @@ const heroVideoSrc = HIBARU_DATA.homeHeroVideo?.src || HIBARU_DATA.homePromoVide
 
 .home-hero__copy {
   position: relative;
-  padding: 28px 24px 28px 0;
+  width: fit-content;
+  max-width: 720px;
+  padding: 28px 32px;
 }
 
 .home-hero__copy::before {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: -24px 8px -24px -32px;
+  inset: -24px -20px -24px -24px;
   background: linear-gradient(
     105deg,
     rgba(255, 251, 247, 0.78) 0%,
@@ -167,74 +235,29 @@ const heroVideoSrc = HIBARU_DATA.homeHeroVideo?.src || HIBARU_DATA.homePromoVide
   margin-top: var(--sp-7);
 }
 
-.home-hero__side {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-5);
-  align-items: stretch;
-  justify-self: end;
-  width: 100%;
-  max-width: 360px;
+.home-hero__scroll {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 24px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--murasaki-600);
 }
 
-.home-hero__anniversary {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 18px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid var(--kin-500);
-  border-radius: var(--site-radius-md);
-  box-shadow: var(--site-shadow);
-  align-self: flex-end;
-}
-
-.home-hero__anniversary-ring {
-  width: 68px;
-  height: 68px;
-  border-radius: 50%;
-  border: 2px solid var(--kin-500);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: radial-gradient(circle, #fff 0%, var(--site-surface-muted) 100%);
-  flex-shrink: 0;
-}
-
-.home-hero__anniversary-num {
-  font-family: var(--ff-latin);
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--kin-600);
+.home-hero__scroll-icon {
+  display: block;
+  font-size: 22px;
   line-height: 1;
-}
-
-.home-hero__anniversary-unit {
-  font-family: var(--ff-mincho);
-  font-size: 10px;
-  color: var(--kin-600);
-}
-
-.home-hero__anniversary-text {
-  margin: 0;
-  font-family: var(--ff-mincho);
-  font-size: 11px;
-  line-height: 1.65;
-  letter-spacing: 0.08em;
-  color: var(--site-text-muted);
+  text-shadow: 0 1px 8px rgba(255, 255, 255, 0.8);
 }
 
 @media (max-width: 1100px) {
   .home-hero__inner {
-    grid-template-columns: 1fr;
-    gap: var(--sp-7);
     padding-top: var(--sp-7);
     padding-bottom: var(--sp-7);
-  }
-  .home-hero__side {
-    justify-self: center;
-    max-width: 420px;
   }
   .home-hero__copy::before {
     inset: -20px -16px -20px -20px;
@@ -251,7 +274,9 @@ const heroVideoSrc = HIBARU_DATA.homeHeroVideo?.src || HIBARU_DATA.homePromoVide
     padding: var(--sp-6) var(--sp-4);
   }
   .home-hero__copy {
-    padding: 20px 0;
+    width: 100%;
+    max-width: 100%;
+    padding: 20px 16px;
   }
   .home-hero__copy::before {
     inset: -12px -8px -12px -12px;
@@ -269,10 +294,6 @@ const heroVideoSrc = HIBARU_DATA.homeHeroVideo?.src || HIBARU_DATA.homePromoVide
     flex-direction: column;
     align-items: stretch;
   }
-  .home-hero__side {
-    flex-direction: column;
-    align-items: stretch;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -281,6 +302,10 @@ const heroVideoSrc = HIBARU_DATA.homeHeroVideo?.src || HIBARU_DATA.homePromoVide
   }
   .home-hero__overlay {
     background: linear-gradient(118deg, #fff9f6 0%, var(--site-bg-pink) 38%, #f8f0ea 100%);
+    opacity: 1 !important;
+  }
+  .home-hero__light {
+    display: none;
   }
 }
 </style>

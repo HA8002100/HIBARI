@@ -6,6 +6,8 @@
 import { computed } from 'vue'
 import UiIco from '../../ui/UiIco.vue'
 import { findBank } from './payment/bankData.js'
+import { MEMBERSHIP_LABELS } from '../../../constants/membership.js'
+import { SITE_NAME } from '../../../constants/site.js'
 
 const props = defineProps({
   form: { type: Object, required: true },
@@ -71,6 +73,7 @@ const paymentValue = computed(() => {
 })
 
 const summary = computed(() => [
+  { label: '会員プラン', value: MEMBERSHIP_LABELS[props.form.membershipPlan] || '—' },
   { label: '氏名', value: props.form.name },
   { label: '住所', value: props.form.address },
   { label: '性別', value: genderLabels[props.form.gender] || '—' },
@@ -86,7 +89,7 @@ const summary = computed(() => [
     </div>
     <h2 class="reg-done__title">会員登録が完了しました</h2>
     <p class="reg-done__lead">
-      ようこそ、美空ひばりファンクラブへ。<br />
+      ようこそ、{{ SITE_NAME }} へ。<br />
       続いてファンクラブサイトで特典コンテンツをお楽しみください。
     </p>
 

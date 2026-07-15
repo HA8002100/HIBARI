@@ -3,7 +3,7 @@
  * ページ: ディスコグラフィ（曲）
  * 構成: ヒーロー / PV / フィルタ / 楽曲グリッド / ページネーション / AI / 関連導線
  */
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import DiscoHeroSection from './disco/DiscoHeroSection.vue'
 import DiscoPvSection from './disco/DiscoPvSection.vue'
 import DiscoFilterPanel from './disco/DiscoFilterPanel.vue'
@@ -12,7 +12,9 @@ import DiscoPagination from './disco/DiscoPagination.vue'
 import DiscoAiCard from './disco/DiscoAiCard.vue'
 import DiscoRelatedCards from './disco/DiscoRelatedCards.vue'
 import DiscoDetailDialog from './disco/DiscoDetailDialog.vue'
+import DiscoDownloadDialog from './disco/DiscoDownloadDialog.vue'
 import { HIBARU_DATA } from '../../data/hibaruData.js'
+import { refreshAosHard } from '../../lib/aos.js'
 
 const FAV_KEY = 'hbr-disco-favorites'
 const PAGE_SIZE = 8
@@ -27,6 +29,7 @@ const yearStart = ref(HIBARU_DATA.discographyStats.yearStart)
 const yearEnd = ref(HIBARU_DATA.discographyStats.yearEnd)
 const currentPage = ref(1)
 const detail = ref(null)
+const downloadSong = ref(null)
 const favorites = ref(new Set())
 
 onMounted(() => {
@@ -104,8 +107,16 @@ watch([query, typeFilter, genre, sort, yearStart, yearEnd], () => {
   currentPage.value = 1
 })
 
+watch(currentPage, () => {
+  nextTick(() => refreshAosHard())
+})
+
 function openDetail(song) {
   detail.value = song
+}
+
+function onDownload(song) {
+  downloadSong.value = song
 }
 </script>
 
@@ -116,7 +127,10 @@ function openDetail(song) {
       @open-ai="emit('open-modal', 'ai')"
     />
 
-    <DiscoPvSection @coming-soon="emit('open-auth', 'pv')" />
+    <DiscoPvSection
+      @coming-soon="emit('open-auth', 'pv')"
+      @need-auth="(m) => emit('open-auth', m)"
+    />
 
     <DiscoFilterPanel
       :query="query"
@@ -141,6 +155,7 @@ function openDetail(song) {
       :empty-type="emptyType"
       @open="openDetail"
       @toggle-favorite="toggleFavorite"
+      @download="onDownload"
     />
 
     <DiscoPagination
@@ -159,6 +174,11 @@ function openDetail(song) {
     />
 
     <DiscoDetailDialog :detail="detail" @close="detail = null" />
+    <DiscoDownloadDialog
+      :song="downloadSong"
+      @close="downloadSong = null"
+      @need-auth="(m) => emit('open-auth', m)"
+    />
   </div>
 </template>
 

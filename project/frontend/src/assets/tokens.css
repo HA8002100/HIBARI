@@ -1,4 +1,4 @@
-/* Design tokens — 公式ファンサイト · ライトテーマ（和紙 × 紫 × 金） */
+/* Design tokens — Music Memories · ライトテーマ（和紙 × 紫 × 金） */
 :root {
   /* —— サイト基調（ライト） —— */
   --site-bg: #faf8f4;
@@ -78,19 +78,34 @@
   --hair: 1px solid rgba(26, 20, 16, 0.12);
   --hair-heavy: 1px solid rgba(26, 20, 16, 0.22);
   --hair-gold: 1px solid var(--kin-500);
+
+  /* Breakpoints (reference) */
+  --bp-sm: 480px;
+  --bp-md: 768px;
+  --bp-lg: 1024px;
+  --bp-xl: 1280px;
 }
 
 html[data-text-size='s'] {
   --size-base: 14px;
+  font-size: 14px;
 }
 html[data-text-size='m'] {
   --size-base: 16px;
+  font-size: 16px;
 }
 html[data-text-size='l'] {
   --size-base: 19px;
+  font-size: 19px;
 }
 html[data-text-size='xl'] {
   --size-base: 22px;
+  font-size: 22px;
+}
+
+/* 文字サイズ — サイト全体のスケール（rem ベース要素向け） */
+.site-shell {
+  font-size: var(--size-base);
 }
 
 /* サイト全体背景 — 和紙風 */

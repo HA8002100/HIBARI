@@ -8,6 +8,15 @@ import UiIco from '../../ui/UiIco.vue'
 import { login } from '../../../lib/authApi.js'
 
 const emit = defineEmits(['open-auth', 'success'])
+import { useAuth } from '../../../composables/useAuth.js'
+
+defineProps({
+  platform: { type: Boolean, default: false },
+})
+
+const emit = defineEmits(['open-auth', 'success'])
+
+const { login } = useAuth()
 
 const email = ref('')
 const password = ref('')
@@ -25,6 +34,22 @@ async function onSubmit(e) {
 
   if (!emailVal || !passwordVal) {
     errorMessage.value = 'メールアドレスとパスワードを入力してください。'
+const error = ref('')
+
+async function onSubmit(e) {
+  e.preventDefault()
+  if (loading.value) return
+
+  error.value = ''
+  const emailVal = email.value.trim()
+  const passwordVal = password.value
+
+  if (!emailVal) {
+    error.value = 'メールアドレスを入力してください。'
+    return
+  }
+  if (!passwordVal) {
+    error.value = 'パスワードを入力してください。'
     return
   }
 
@@ -34,6 +59,22 @@ async function onSubmit(e) {
     emit('success', result.user)
   } catch (err) {
     errorMessage.value = err.message || 'ログインに失敗しました。'
+    const result = await login(emailVal, passwordVal)
+    emit('success', result.user)
+  } catch (err) {
+    if (err.status === 401) {
+      error.value = 'メールアドレスまたはパスワードが正しくありません。'
+    } else if (
+      err.status === 0 ||
+      err.message?.includes('サーバーに接続できません') ||
+      err.message?.includes('Failed to fetch') ||
+      err.message?.includes('NetworkError')
+    ) {
+      error.value =
+        'サーバーに接続できません。別のターミナルで `cd project` → `python app.py` を実行してください。'
+    } else {
+      error.value = err.message || 'ログインに失敗しました。'
+    }
   } finally {
     loading.value = false
   }
@@ -45,7 +86,7 @@ function onForgotPassword() {
 </script>
 
 <template>
-  <div class="login-card">
+  <div class="login-card" :class="{ 'login-card--platform': platform }">
     <span class="login-card__corner login-card__corner--tl" aria-hidden="true" />
     <span class="login-card__corner login-card__corner--tr" aria-hidden="true" />
     <span class="login-card__corner login-card__corner--bl" aria-hidden="true" />
@@ -97,6 +138,7 @@ function onForgotPassword() {
       </div>
 
       <p v-if="errorMessage" class="login-card__error" role="alert">{{ errorMessage }}</p>
+      <p v-if="error" class="login-card__error" role="alert">{{ error }}</p>
 
       <button type="submit" class="login-card__submit" :disabled="loading">
         <UiIco name="flower" :size="16" color="#fff" />
@@ -275,6 +317,17 @@ function onForgotPassword() {
 .login-card__forgot:hover {
   color: var(--murasaki-700);
 }
+.login-card__error {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: var(--ff-sans-jp);
+  font-size: 12px;
+  line-height: 1.6;
+  color: #9b2c2c;
+  background: #fff5f5;
+  border: 1px solid #f0c4c4;
+  border-radius: var(--site-radius-sm);
+}
 .login-card__submit {
   display: flex;
   align-items: center;
@@ -359,6 +412,67 @@ function onForgotPassword() {
 .login-card__register-btn:hover {
   border-color: var(--murasaki-400);
   background: var(--murasaki-100);
+}
+
+.login-card--platform {
+  background: rgba(32, 26, 32, 0.82);
+  border: 1px solid rgba(201, 169, 97, 0.45);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(12px);
+  border-radius: var(--site-radius-lg);
+}
+
+.login-card--platform .login-card__corner {
+  border-color: var(--kin-400);
+}
+
+.login-card--platform .login-card__corner::after {
+  color: var(--kin-400);
+}
+
+.login-card--platform .login-card__label,
+.login-card--platform .login-card__check span,
+.login-card--platform .login-card__register-title {
+  color: rgba(248, 244, 239, 0.88);
+}
+
+.login-card--platform .login-card__input {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f8f4ef;
+}
+
+.login-card--platform .login-card__input::placeholder {
+  color: rgba(248, 244, 239, 0.38);
+}
+
+.login-card--platform .login-card__forgot {
+  color: var(--kin-400);
+}
+
+.login-card--platform .login-card__register-desc {
+  color: rgba(248, 244, 239, 0.58);
+}
+
+.login-card--platform .login-card__register-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #f8f4ef;
+}
+
+.login-card--platform .login-card__register-btn:hover {
+  background: rgba(122, 80, 136, 0.35);
+  border-color: var(--kin-400);
+}
+
+.login-card--platform .login-card__divider {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.login-card--platform .login-card__error {
+  background: rgba(155, 44, 44, 0.2);
+  border-color: rgba(240, 196, 190, 0.35);
+  color: #ffb4a8;
 }
 
 @media (max-width: 767px) {
